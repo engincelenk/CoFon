@@ -1,0 +1,60 @@
+items:
+  - id: doener
+    name: "Döner im Brot"
+    synonyms: ["döner", "döner im brot", "kebab", "döner kebab"]
+    category: "Döner"
+    variants:
+      - {id: klein, name: "klein", synonyms: ["kleine", "kleinen", "kleiner", "kleines"], price: "6.00"}
+      - {id: gross, name: "groß", synonyms: ["große", "großen", "großer", "großes"], price: "8.00"}
+    extras:
+      - {id: kaese, name: "Käse", synonyms: ["schafskäse", "feta"], price: "1.00"}
+      - {id: fleisch, name: "extra Fleisch", synonyms: ["fleisch"], price: "2.00"}
+    removable: ["Zwiebeln", "Tomaten", "Salat", "Soße", "Kraut"]
+    allergens: ["Gluten", "Milch"]
+  - id: dueruem
+    name: "Dürüm"
+    synonyms: ["dürüm", "dürüm döner", "yufka"]
+    category: "Döner"
+    price: "7.50"
+    extras:
+      - {id: kaese, name: "Käse", synonyms: ["schafskäse", "feta"], price: "1.00"}
+    removable: ["Zwiebeln", "Tomaten", "Salat", "Soße", "Kraut"]
+    allergens: ["Gluten", "Milch"]
+  - id: falafel
+    name: "Falafel-Döner"
+    synonyms: ["falafel döner", "falafel-döner", "falafel"]
+    category: "Vegetarisch"
+    price: "6.50"
+    removable: ["Zwiebeln", "Tomaten", "Soße"]
+    allergens: ["Gluten", "Sesam"]
+  - id: pommes
+    name: "Pommes"
+    synonyms: ["pommes", "pommes frites", "fritten"]
+    category: "Beilagen"
+    variants:
+      - {id: klein, name: "klein", synonyms: ["kleine", "kleinen", "kleiner", "kleines"], price: "3.00"}
+      - {id: gross, name: "groß", synonyms: ["große", "großen", "großer", "großes"], price: "4.00"}
+    extras:
+      - {id: mayo, name: "Mayo", synonyms: ["mayonnaise"], price: "0.50"}
+      - {id: ketchup, name: "Ketchup", price: "0.50"}
+  - id: currywurst
+    name: "Currywurst"
+    synonyms: ["currywurst", "curry wurst", "currywürste"]
+    category: "Wurst"
+    price: "4.50"
+  - id: cola
+    name: "Cola 0,33 l"
+    synonyms: ["cola", "colas", "coca cola"]
+    category: "Getränke"
+    price: "2.50"
+  - id: ayran
+    name: "Ayran"
+    synonyms: ["ayran", "airan"]
+    category: "Getränke"
+    price: "1.50"
+    allergens: ["Milch"]
+  - id: wasser
+    name: "Wasser 0,5 l"
+    synonyms: ["wasser", "mineralwasser"]
+    category: "Getränke"
+    price: "2.00"

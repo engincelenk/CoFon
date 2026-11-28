@@ -1,0 +1,76 @@
+# Beispielmandant mit frei erfundenen Daten.
+id: demo-imbiss
+name: "Demo Imbiss"
+greeting: "Guten Tag beim Demo Imbiss."
+address: "Beispielstraße 1, 74385 Pleidelsheim"
+timezone: Europe/Berlin
+phone_number: "+4900000000000"
+
+flows: [order_pickup, reservation, cancel, info, group_request, complaint, handover]
+
+opening_hours:
+  mon: ["11:00-14:30", "17:00-22:00"]
+  tue: ["11:00-14:30", "17:00-22:00"]
+  wed: ["11:00-14:30", "17:00-22:00"]
+  thu: ["11:00-14:30", "17:00-22:00"]
+  fri: ["11:00-23:00"]
+  sat: ["12:00-23:00"]
+  sun: []
+special_days:
+  "2026-12-24": []
+  "2026-12-25": []
+
+orders:
+  base_wait_minutes: 20
+  minutes_per_open_order: 2
+  max_wait_minutes: 90
+  large_order_items: 10
+  large_order_total: "100.00"
+  min_order_total: "0.00"
+  max_orders_per_phone_per_day: 3
+  allow_preorder: true
+
+reservations:
+  max_guests_per_slot: 30
+  slot_minutes: 120
+  group_threshold: 8
+  max_days_ahead: 60
+
+faq:
+  - keywords: [adresse, "wo seid", "wo sind sie", anfahrt]
+    answer: "Sie finden uns in der Beispielstraße 1 in Pleidelsheim."
+  - keywords: [parken, parkplatz]
+    answer: "Parkplätze gibt es direkt vor dem Laden."
+  - keywords: [vegetarisch, vegan]
+    answer: "Vegetarisch sind der Falafel-Döner und die Pommes. Der Falafel-Döner ohne Soße ist vegan."
+  - keywords: [liefern, lieferung, lieferdienst]
+    answer: "Wir liefern nicht. Sie können telefonisch zur Abholung bestellen."
+  - keywords: [halal]
+    answer: "Bitte fragen Sie dazu direkt unser Team. Ich kann gern einen Rückruf notieren."
+  - keywords: [karte, "kartenzahlung", bezahlen]
+    answer: "Sie zahlen bei Abholung, bar oder mit Karte."
+
+notifications:
+  owner_sms_env: DEMO_IMBISS_OWNER_SMS
+  owner_email_env: DEMO_IMBISS_OWNER_EMAIL
+  guest_sms_confirmation: true
+
+printer:
+  token_env: DEMO_IMBISS_PRINTER_TOKEN
+  width: 48
+
+telephony:
+  sip_user_env: DEMO_IMBISS_SIP_USER
+  sip_password_env: DEMO_IMBISS_SIP_PASSWORD
+  max_parallel_calls: 4
+  handover: callback
+
+rates:
+  telephony_per_minute: 0.015
+  stt_per_minute: 0.01
+  tts_per_minute: 0.0
+  llm_per_million_input_tokens: 0.3
+  llm_per_million_output_tokens: 0.9
+  sms_each: 0.08
+
+retention_days: 30
