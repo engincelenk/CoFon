@@ -6,8 +6,18 @@ auf dem Server (Vorlage: `.env.example`), **nie** ins Git und nicht in den Chat.
 
 ## 1. Code auf GitHub
 
-- [ ] Push erlauben bzw. selbst pushen, danach je Phase einen Pull Request mergen.
+- [x] Gepusht (28.11.2026).
+- [ ] Repository auf **privat** stellen (https://github.com/engincelenk/CoFon/settings, ganz unten). Es ist derzeit öffentlich.
+- [ ] Pull Request von `phase-6-betrieb` nach `main` öffnen und mergen (enthält alle Phasen):
+  https://github.com/engincelenk/CoFon/compare/main...phase-6-betrieb
 - Danach automatisch: Tests, Konfigurationsprüfung, Terraform-Prüfung und Docker-Build bei jeder Änderung.
+
+## 1b. Testseite unter www.itx-consulting.de/cofon
+
+- [ ] Die Dateien aus `web/demo/` ins Website-Repo `itx-consulting` nach `public/cofon/` kopieren und pushen.
+- [ ] In `legal.html` ergänzen: Die Testseite lädt nach Klick Programmteile von jsDelivr.
+- Die Testseite ist eine Textsimulation im Browser, ohne Telefon und ohne Server. Ihr Programmcode ist für Besucher lesbar.
+- Nach Änderungen an Flows oder Engine: `python scripts/build_web_demo.py` und neu kopieren.
 
 ## 2. Server bei Hetzner
 
@@ -22,9 +32,10 @@ auf dem Server (Vorlage: `.env.example`), **nie** ins Git und nicht in den Chat.
 
 ## 3. Domain
 
-- [ ] Domain registrieren (z. B. bei einem deutschen Anbieter) und A-Eintrag auf die ausgegebene feste IP setzen.
-- Variable: `COFON_DOMAIN`
-- Danach: Caddy holt selbst ein TLS-Zertifikat. Admin unter `https://<domain>/admin`.
+- [ ] Keine neue Domain nötig: bei Cloudflare für `itx-consulting.de` einen A-Eintrag `cofon` auf die ausgegebene feste IP anlegen, Proxy aus („DNS only“).
+- Variable: `COFON_DOMAIN=cofon.itx-consulting.de`
+- Danach: Caddy holt selbst ein TLS-Zertifikat. Admin unter `https://cofon.itx-consulting.de/admin`.
+- Der Pfad `www.itx-consulting.de/cofon` liegt auf GitHub Pages und kann nur die statische Testseite zeigen.
 
 ## 4. Schlüssel erzeugen
 

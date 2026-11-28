@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>CoFon – Testseite</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 17px/1.45 -apple-system, system-ui, sans-serif; max-width: 34rem; margin: 0 auto; padding: 1rem; }
+  h1 { margin: .2rem 0; }
+  small, .hint { opacity: .75; font-size: .85rem; }
+  button, input { font: inherit; padding: .6rem .8rem; border-radius: .6rem; border: 1px solid #8888; }
+  button { cursor: pointer; }
+  button:disabled { opacity: .5; }
+  #log { display: flex; flex-direction: column; gap: .5rem; margin: 1rem 0; }
+  .msg { padding: .55rem .75rem; border-radius: .9rem; max-width: 88%; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .bot { background: #8882; align-self: flex-start; }
+  .me { background: #2a6fdb; color: #fff; align-self: flex-end; }
+  form { display: flex; gap: .4rem; }
+  input[type=text] { flex: 1; min-width: 0; }
+  pre { background: #fff; color: #000; padding: .6rem; border: 1px dashed #888; overflow-x: auto; font-size: .75rem; }
+  .row { display: flex; gap: .8rem; flex-wrap: wrap; align-items: center; margin-top: .6rem; }
+</style>
+</head>
+<body>
+<h1>CoFon Testseite</h1>
+<p class="hint">Schreiben statt telefonieren: der Dialog eines erfundenen Imbisses. Bitte keine echten
+Daten eingeben. Alles läuft in deinem Browser; Eingaben werden nicht gesendet und nicht gespeichert.
+Die Uhr steht auf Mittwochmittag.</p>
+
+<div id="intro">
+  <p class="hint">Beim Start lädt die Seite die Programmumgebung (ca. 10 MB) vom Dienst jsDelivr.
+  Dieser sieht dabei deine IP-Adresse.</p>
+  <button id="start">Demo starten</button>
+</div>
+
+<p id="status" class="hint" role="status"></p>
+<div id="log" aria-live="polite"></div>
+
+<div id="chat" hidden>
+  <form id="form">
+    <input type="text" id="text" autocomplete="off" placeholder="z. B. zwei große Döner und eine Cola" aria-label="Deine Antwort">
+    <button id="send">Senden</button>
+  </form>
+  <div class="row">
+    <label><input type="checkbox" id="speak"> Antworten vorlesen</label>
+    <button type="button" id="again">Neu anrufen</button>
+  </div>
+  <p class="hint">Probier: „zwei große Döner und eine Cola“ → „das war's“ → „ja“ → „so schnell wie möglich“
+  → ein Name → „0171 0000000“ → „ja“. Oder: „Tisch am Freitag um sieben für vier Personen reservieren“,
+  „Wann habt ihr offen?“</p>
+</div>
+
+<div id="slips-box" hidden>
+  <h2>Das käme beim Imbiss an</h2>
+  <div id="slips"></div>
+</div>
+
+<script type="module">
+const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
+const $ = (id) => document.getElementById(id);
+let demo;
+
+function bubble(text, who) {
+  const el = document.createElement("div");
+  el.className = "msg " + who;
+  el.textContent = text;
+  $("log").append(el);
+  el.scrollIntoView({ block: "nearest" });
+}
+
+function show(proxy) {
+  const result = proxy.toJs({ dict_converter: Object.fromEntries });
+  proxy.destroy();
+  if (result.text) {
+    bubble(result.text, "bot");
+    if ($("speak").checked && "speechSynthesis" in window) {
+      speechSynthesis.cancel();
+      const spoken = new SpeechSynthesisUtterance(result.text);
+      spoken.lang = "de-DE";
+      speechSynthesis.speak(spoken);
+    }
+  }
+  $("slips-box").hidden = result.slips.length === 0;
+  $("slips").replaceChildren(...result.slips.map((slip) => {
+    const pre = document.createElement("pre");
+    pre.textContent = slip;
+    return pre;
+  }));
+  $("text").disabled = $("send").disabled = result.done;
+  if (result.done) bubble("— Anruf beendet —", "bot");
+}
+
+async function load() {
+  const { loadPyodide } = await import(PYODIDE + "pyodide.mjs");
+  const py = await loadPyodide({ indexURL: PYODIDE });
+  await py.loadPackage(["pydantic", "pyyaml", "tzdata"]);
+  const response = await fetch("bundle.json");
+  if (!response.ok) throw new Error("bundle.json " + response.status);
+  const files = await response.json();
+  for (const [path, content] of Object.entries(files)) {
+    const parts = path.split("/").slice(0, -1);
+    let dir = "/home/pyodide/app";
+    for (const part of ["", ...parts]) {
+      dir += part ? "/" + part : "";
+      if (!py.FS.analyzePath(dir).exists) py.FS.mkdir(dir);
+    }
+    py.FS.writeFile("/home/pyodide/app/" + path, content);
+  }
+  py.runPython("import sys; sys.path[:0] = ['/home/pyodide/app', '/home/pyodide/app/src']");
+  py.runPython("from demo import Demo; demo = Demo('/home/pyodide/app')");
+  return py.globals.get("demo");
+}
+
+async function call() {
+  $("log").replaceChildren();
+  show(await demo.start());
+  $("text").focus();
+}
+
+$("start").addEventListener("click", async () => {
+  $("start").disabled = true;
+  $("status").textContent = "Lädt …";
+  try {
+    demo = await load();
+    $("intro").hidden = true;
+    $("chat").hidden = false;
+    $("status").textContent = "";
+    await call();
+  } catch (error) {
+    console.error(error);
+    $("status").textContent = "Konnte nicht geladen werden. Bitte Seite neu laden.";
+    $("start").disabled = false;
+  }
+});
+
+$("form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return;
+  $("text").value = "";
+  bubble(text, "me");
+  try {
+    show(await demo.say(text));
+  } catch (error) {
+    console.error(error);
+    $("status").textContent = "Fehler in der Demo. Bitte „Neu anrufen“.";
+  }
+});
+
+$("again").addEventListener("click", () => { $("status").textContent = ""; call(); });
+</script>
+</body>
+</html>
