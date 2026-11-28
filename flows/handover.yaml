@@ -1,0 +1,30 @@
+id: handover
+title: Weiterleitung oder Rückruf
+start: begin
+states:
+  begin:
+    block: handover
+    transfer: "Ich verbinde Sie."
+    next: reason
+  reason:
+    block: free_text
+    prompt: "Ich lasse Sie zurückrufen. Worum geht es?"
+    next: name
+  name:
+    block: ask_name
+    prompt: "Wie ist Ihr Name?"
+    next: phone
+  phone:
+    block: ask_phone
+    prompt: "Unter welcher Telefonnummer erreichen wir Sie?"
+    caller: "Sollen wir unter der Nummer zurückrufen, von der Sie anrufen?"
+    readback: "Ich habe {phone}. Ist das richtig?"
+    next: submit
+  submit:
+    block: submit_ticket
+    kind: callback
+    done: "Der Betrieb ruft Sie so bald wie möglich zurück."
+    next: end
+  end:
+    block: end
+    prompt: "Auf Wiederhören!"

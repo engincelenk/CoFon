@@ -1,0 +1,16 @@
+id: router
+title: Anliegen erkennen
+start: ask
+states:
+  ask:
+    block: route
+    prompt: "Wie kann ich Ihnen helfen? Sie können zum Beispiel etwas bestellen oder einen Tisch reservieren."
+    again: "Kann ich sonst noch etwas für Sie tun?"
+    routes:
+      order: order_pickup
+      reservation: reservation
+      cancel: cancel
+      info: info
+      group: group_request
+      complaint: complaint
+      human: handover

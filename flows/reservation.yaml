@@ -1,0 +1,49 @@
+id: reservation
+title: Tischreservierung
+start: date
+states:
+  date:
+    block: ask_date
+    prompt: "Für welchen Tag möchten Sie reservieren?"
+    invalid: "Für diesen Tag kann ich nicht reservieren. Nennen Sie mir bitte einen anderen Tag."
+    next: time
+  time:
+    block: ask_time
+    prompt: "Um wie viel Uhr?"
+    closed: "Zu dieser Zeit haben wir nicht geöffnet. Welche andere Uhrzeit passt?"
+    next: party
+  party:
+    block: ask_party
+    prompt: "Für wie viele Personen?"
+    next: availability
+  availability:
+    block: availability
+    group_flow: group_request
+    group: "Für so viele Personen meldet sich der Chef persönlich bei Ihnen."
+    full: "Zu dieser Zeit ist leider alles belegt. {alternative}"
+    alternative: "Frei wäre {alternative_time}. Passt das?"
+    none: "Welcher andere Zeitpunkt passt Ihnen?"
+    back: time
+    next: name
+  name:
+    block: ask_name
+    prompt: "Auf welchen Namen?"
+    next: phone
+  phone:
+    block: ask_phone
+    prompt: "Unter welcher Telefonnummer erreichen wir Sie?"
+    caller: "Darf ich die Nummer nehmen, von der Sie anrufen?"
+    readback: "Ich habe {phone}. Ist das richtig?"
+    next: confirm
+  confirm:
+    block: confirm
+    prompt: "{party} Personen, {date} {time_spoken}, auf den Namen {name}. Soll ich so reservieren?"
+    on_no: date
+    next: submit
+  submit:
+    block: submit_reservation
+    done: "Ihr Tisch ist reserviert. Wir freuen uns auf Sie."
+    next: end
+  end:
+    block: end
+    prompt: "Auf Wiederhören!"

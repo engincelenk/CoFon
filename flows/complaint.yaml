@@ -1,0 +1,26 @@
+id: complaint
+title: Beschwerde oder Fundsache
+start: details
+states:
+  details:
+    block: free_text
+    prompt: "Das tut mir leid. Was ist passiert?"
+    next: name
+  name:
+    block: ask_name
+    prompt: "Wie ist Ihr Name?"
+    next: phone
+  phone:
+    block: ask_phone
+    prompt: "Unter welcher Telefonnummer erreichen wir Sie?"
+    caller: "Sollen wir unter der Nummer zurückrufen, von der Sie anrufen?"
+    readback: "Ich habe {phone}. Ist das richtig?"
+    next: submit
+  submit:
+    block: submit_ticket
+    kind: complaint
+    done: "Ich habe das an den Chef weitergegeben. Er meldet sich bei Ihnen."
+    next: end
+  end:
+    block: end
+    prompt: "Auf Wiederhören!"

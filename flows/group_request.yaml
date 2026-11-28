@@ -1,0 +1,26 @@
+id: group_request
+title: Gruppen und Feiern
+start: details
+states:
+  details:
+    block: free_text
+    prompt: "Erzählen Sie mir kurz: Wann, wie viele Personen und welcher Anlass?"
+    next: name
+  name:
+    block: ask_name
+    prompt: "Wie ist Ihr Name?"
+    next: phone
+  phone:
+    block: ask_phone
+    prompt: "Unter welcher Telefonnummer erreichen wir Sie?"
+    caller: "Darf der Chef Sie unter der Nummer zurückrufen, von der Sie anrufen?"
+    readback: "Ich habe {phone}. Ist das richtig?"
+    next: submit
+  submit:
+    block: submit_ticket
+    kind: group
+    done: "Ich habe alles notiert. Der Chef ruft Sie zurück. Eine Zusage ist das noch nicht."
+    next: end
+  end:
+    block: end
+    prompt: "Auf Wiederhören!"

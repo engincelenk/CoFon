@@ -1,0 +1,13 @@
+id: info
+title: Auskunft
+start: answer
+states:
+  answer:
+    block: faq
+    prompt: "Was möchten Sie wissen?"
+    unknown: "Das weiß ich leider nicht. Soll ich einen Rückruf notieren?"
+    next: back
+    fallback: handover
+  back:
+    block: goto
+    next: "flow:router"

@@ -1,0 +1,29 @@
+id: cancel
+title: Bestellung oder Reservierung stornieren
+start: phone
+states:
+  phone:
+    block: ask_phone
+    prompt: "Unter welcher Telefonnummer wurde bestellt oder reserviert?"
+    caller: "Haben Sie mit der Nummer bestellt, von der Sie gerade anrufen?"
+    readback: "Ich habe {phone}. Ist das richtig?"
+    next: find
+  find:
+    block: find_booking
+    found: "Ich habe {booking} gefunden. Soll ich das stornieren?"
+    not_found: "Ich finde unter dieser Nummer nichts Offenes. Ich lasse Sie zurückrufen."
+    next: cancel
+    fallback: callback
+  cancel:
+    block: cancel_booking
+    done: "Alles klar, das ist storniert."
+    kept: "Gut, dann bleibt alles wie es ist."
+    next: end
+  callback:
+    block: submit_ticket
+    kind: callback
+    done: "Der Betrieb meldet sich bei Ihnen."
+    next: end
+  end:
+    block: end
+    prompt: "Auf Wiederhören!"

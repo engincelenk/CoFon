@@ -1,0 +1,60 @@
+id: order_pickup
+title: Abholbestellung
+start: check
+states:
+  check:
+    block: order_gate
+    next: items
+    closed_preorder: "Wir haben gerade geschlossen. Ich kann eine Vorbestellung für {next_opening} aufnehmen."
+    closed: "Wir haben gerade geschlossen und nehmen keine Bestellungen an. Wir öffnen wieder {next_opening}."
+    paused: "Im Moment können wir leider keine neuen Bestellungen annehmen. Bitte versuchen Sie es in etwas Zeit noch einmal."
+    limit: "Für diese Nummer liegen heute schon mehrere Bestellungen vor. Ich lasse Sie zurückrufen."
+  items:
+    block: collect_items
+    prompt: "Was möchten Sie bestellen?"
+    more: "Möchten Sie noch etwas dazu?"
+    change: "Was soll ich ändern? Sie können etwas hinzufügen oder streichen."
+    variant: "{item_name}: klein oder groß?"
+    variant_other: "{item_name}: welche Variante, {options}?"
+    sold_out: "{item_name} ist heute leider ausverkauft."
+    unknown: "Das habe ich auf der Karte nicht gefunden. Wir haben zum Beispiel {examples}."
+    empty: "Es ist noch nichts auf der Bestellung."
+    next: confirm
+  confirm:
+    block: confirm
+    prompt: "Ich fasse zusammen: {cart}. Zusammen {total}. Stimmt das so?"
+    on_no: items
+    next: size
+  size:
+    block: order_size
+    large: "Das ist eine größere Bestellung. Der Chef ruft Sie zur Bestätigung kurz zurück."
+    too_small: "Der Mindestbestellwert ist {min_total}. Möchten Sie noch etwas dazu nehmen?"
+    back: items
+    next: time
+  time:
+    block: pickup_time
+    prompt: "Wann möchten Sie abholen? Frühestens geht {earliest}."
+    too_early: "Das schaffen wir leider nicht. Frühestens geht {earliest}. Passt das?"
+    closed: "Zu dieser Zeit haben wir geschlossen. Nennen Sie mir bitte eine andere Uhrzeit."
+    next: name
+  name:
+    block: ask_name
+    prompt: "Auf welchen Namen darf ich die Bestellung aufnehmen?"
+    next: phone
+  phone:
+    block: ask_phone
+    prompt: "Unter welcher Telefonnummer erreichen wir Sie?"
+    caller: "Darf ich die Nummer nehmen, von der Sie anrufen?"
+    readback: "Ich habe {phone}. Ist das richtig?"
+    next: sms
+  sms:
+    block: sms_consent
+    prompt: "Möchten Sie die Bestellung als SMS bekommen?"
+    next: submit
+  submit:
+    block: submit_order
+    done: "Danke, {name}. Ihre Bestellnummer ist {order_number}. Abholung {pickup_time}, zu zahlen {total} bei Abholung."
+    next: end
+  end:
+    block: end
+    prompt: "Bis gleich und auf Wiederhören!"
