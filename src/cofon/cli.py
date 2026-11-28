@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
 import os
 import sys
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import TextIO
 
 from cofon.config import ConfigError, load_flows, load_tenant, tenant_ids
 from cofon.engine import DialogEngine
 from cofon.engine.blocks import BLOCKS
+from cofon.secrets import optional, required
 
 
 def project_root(value: str | None = None) -> Path:
@@ -92,7 +95,81 @@ async def chat(root: Path, tenant_id: str, caller: str | None, at: datetime | No
         print(f"[Anliegen {ticket.kind}: {ticket.name or 'ohne Name'}]")
 
 
-def main(argv: list[str] | None = None) -> int:
+def open_database():
+    from cofon.data.crypto import parse_master_key
+    from cofon.data.postgres import Database
+
+    return Database(
+        required("COFON_DATABASE_URL"), parse_master_key(required("COFON_MASTER_KEY")), max_size=2
+    )
+
+
+def db_setup(root: Path) -> None:
+    """Schema anlegen und für jeden Mandantenordner einen Schlüssel erzeugen."""
+    from cofon.data.crypto import parse_master_key
+    from cofon.data.postgres import migrate, provision_tenant
+
+    owner = required("COFON_ADMIN_DATABASE_URL")
+    applied = migrate(owner, optional("COFON_DB_APP_PASSWORD"))
+    print(f"Migrationen: {', '.join(applied) or 'nichts zu tun'}")
+    master = parse_master_key(required("COFON_MASTER_KEY"))
+    for tenant_id in tenant_ids(root):
+        created = provision_tenant(owner, master, tenant_id)
+        print(f"Mandant {tenant_id}: {'angelegt' if created else 'vorhanden'}")
+
+
+def purge(root: Path) -> None:
+    database = open_database()
+    for tenant_id in tenant_ids(root):
+        tenant = load_tenant(root, tenant_id).tenant
+        store = database.tenant(tenant_id, tenant.timezone)
+        removed = store.purge(tenant.retention_days, datetime.now(tenant.tz))
+        print(f"{tenant_id}: {removed} Datensätze gelöscht")
+    database.close()
+
+
+def usage_csv(root: Path, month: str, out: TextIO) -> None:
+    """Abrechnung eines Monats (JJJJ-MM) für alle Mandanten als CSV."""
+    first = date.fromisoformat(f"{month}-01")
+    last = (first + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+    database = open_database()
+    writer = csv.writer(out, delimiter=";", lineterminator="\n")
+    writer.writerow(["mandant", "monat", "anrufe", "minuten", "sms", "llm_tokens", "kosten_eur"])
+    for tenant_id in tenant_ids(root):
+        tenant = load_tenant(root, tenant_id).tenant
+        row = database.tenant(tenant_id, tenant.timezone).usage(first, last)
+        writer.writerow(
+            [
+                tenant_id,
+                month,
+                row["calls"],
+                f"{int(row['seconds']) / 60:.1f}".replace(".", ","),
+                row["sms_count"],
+                int(row["llm_in"]) + int(row["llm_out"]),
+                f"{float(row['cost_cents']) / 100:.2f}".replace(".", ","),
+            ]
+        )
+    database.close()
+
+
+def break_glass(root: Path, tenant_id: str, reason: str) -> None:
+    """Notfalleinsicht in Inhalte. Jeder Zugriff steht unveränderlich im Audit-Log."""
+    if len(reason.strip()) < 10:
+        raise SystemExit("Bitte eine nachvollziehbare Begründung angeben (mind. 10 Zeichen).")
+    tenant = load_tenant(root, tenant_id).tenant
+    database = open_database()
+    store = database.tenant(tenant_id, tenant.timezone)
+    user = os.environ.get("USER") or os.environ.get("USERNAME") or "unbekannt"
+    store.audit(f"cli:{user}", "break_glass", reason.strip()[:200])
+    for order in store.recent_orders(datetime.now(tenant.tz) - timedelta(days=1)):
+        print(
+            f"#{order.number} {order.pickup_at:%d.%m. %H:%M} {order.status} "
+            f"{order.name} {order.phone} {order.note}"
+        )
+    database.close()
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cofon")
     parser.add_argument("--root", help="Projektordner mit tenants/ und flows/")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -101,10 +178,25 @@ def main(argv: list[str] | None = None) -> int:
     sim.add_argument("--tenant", default="demo-imbiss")
     sim.add_argument("--caller", default=None, help="Rufnummer des Anrufers (erfunden)")
     sim.add_argument("--at", type=datetime.fromisoformat, help="Uhrzeit simulieren")
-    args = parser.parse_args(argv)
+    commands.add_parser("keygen", help="neuen Zufallsschlüssel ausgeben")
+    database = commands.add_parser("db", help="Datenbank einrichten oder aufräumen")
+    database.add_argument("action", choices=["setup", "purge"])
+    usage = commands.add_parser("usage", help="Abrechnung als CSV")
+    usage.add_argument("month", help="JJJJ-MM")
+    delete = commands.add_parser("tenant-delete", help="Mandant und Schlüssel löschen")
+    delete.add_argument("tenant")
+    delete.add_argument("--yes", action="store_true", help="wirklich unwiderruflich löschen")
+    glass = commands.add_parser("break-glass", help="Notfalleinsicht, wird protokolliert")
+    glass.add_argument("tenant")
+    glass.add_argument("--reason", required=True)
+    return parser
 
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8", errors="replace")
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     root = project_root(args.root)
 
     if args.command == "validate":
@@ -116,6 +208,24 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if errors else 0
     if args.command == "chat":
         asyncio.run(chat(root, args.tenant, args.caller, args.at))
+    elif args.command == "keygen":
+        from cofon.data.crypto import new_key
+
+        print(new_key())
+    elif args.command == "db":
+        db_setup(root) if args.action == "setup" else purge(root)
+    elif args.command == "usage":
+        usage_csv(root, args.month, sys.stdout)
+    elif args.command == "tenant-delete":
+        from cofon.data.postgres import delete_tenant
+
+        if not args.yes:
+            print("Abbruch: Löschen ist unwiderruflich. Mit --yes bestätigen.", file=sys.stderr)
+            return 2
+        deleted = delete_tenant(required("COFON_ADMIN_DATABASE_URL"), args.tenant)
+        print("gelöscht" if deleted else "nicht gefunden")
+    elif args.command == "break-glass":
+        break_glass(root, args.tenant, args.reason)
     return 0
 
 

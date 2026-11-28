@@ -14,7 +14,7 @@ dependencies = [
     "uvicorn>=0.30",
     "jinja2>=3.1",
     "python-multipart>=0.0.9",
-    "psycopg[binary]>=3.2",
+    "psycopg[binary,pool]>=3.2",
     "cryptography>=43",
     "argon2-cffi>=23",
     "pyotp>=2.9",
@@ -24,7 +24,12 @@ dependencies = [
 
 [project.optional-dependencies]
 voice = ["pipecat-ai[silero,openai,piper,sip]>=1.17,<1.18"]
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6"]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.6",
+    "pgserver>=0.1.4; sys_platform == 'win32'",
+]
 
 [project.scripts]
 cofon = "cofon.cli:main"
