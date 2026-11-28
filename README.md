@@ -5,6 +5,7 @@ Mandantenfähige Voice-Plattform für KMU im DACH-Raum. Erster Anwendungsfall: I
 
 - Spezifikation: [docs/SPEC.md](docs/SPEC.md)
 - Was du selbst erledigen musst: [docs/TODO-USER.md](docs/TODO-USER.md)
+- Betrieb: [docs/RUNBOOK.md](docs/RUNBOOK.md) · Datenschutz: [docs/compliance](docs/compliance)
 
 ## Ausprobieren ohne Telefon (Windows PowerShell)
 

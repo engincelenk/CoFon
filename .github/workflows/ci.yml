@@ -29,3 +29,14 @@ jobs:
       - run: ruff check .
       - run: if [ -f src/cofon/cli.py ]; then cofon validate; fi
       - run: if [ -d tests ]; then pytest -q; fi
+
+  infrastructure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform -chdir=deploy/terraform init -backend=false
+      - run: terraform -chdir=deploy/terraform validate
+      - run: for f in deploy/scripts/*.sh; do sh -n "$f"; done
+      - run: cp .env.example .env && COFON_DB_OWNER_PASSWORD=ci docker compose -f compose.yaml -f compose.db.yaml --profile active config -q
+      - run: docker build -t cofon:ci .

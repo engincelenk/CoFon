@@ -9,6 +9,8 @@ dist/
 .env.*
 !.env.example
 secrets/
+deploy/certs/
+*.key
 .pgdata/
 models/
 deploy/terraform/.terraform/

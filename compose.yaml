@@ -1,0 +1,88 @@
+# Anwendungsdienste. Einzelserver:  docker compose -f compose.yaml -f compose.db.yaml up -d --build
+# Alle Dienste nutzen das Host-Netz (SIP/RTP braucht es); Ports sind nur lokal gebunden,
+# nach außen geht nur Caddy (443).
+name: cofon
+
+x-app: &app
+  image: cofon:latest
+  build: .
+  network_mode: host
+  env_file: .env
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  volumes:
+    - ./deploy/certs/ca.crt:/certs/ca.crt:ro
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "5"}
+
+# Laufende Dienste bekommen die Eigentümer-Zugänge der Datenbank nicht.
+x-runtime-env: &runtime-env
+  COFON_ADMIN_DATABASE_URL: ""
+  COFON_DB_OWNER_PASSWORD: ""
+  COFON_DB_APP_PASSWORD: ""
+
+services:
+  migrate:
+    <<: *app
+    command: ["db", "setup"]
+    restart: "on-failure:5" # wartet so auch auf die Datenbank
+
+  api:
+    <<: *app
+    command: ["serve", "api"]
+    environment: *runtime-env
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 30s
+
+  worker:
+    <<: *app
+    command: ["serve", "worker"]
+    environment: *runtime-env
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time,sys;sys.exit(time.time()-os.path.getmtime('/tmp/cofon-worker-alive')>90)"]
+      interval: 60s
+
+  # Nur auf dem aktiven Server starten: --profile active
+  voice:
+    <<: *app
+    profiles: [active]
+    command: ["serve", "voice"]
+    environment: *runtime-env
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      stt: {condition: service_started}
+
+  stt:
+    # Vor dem Livegang auf eine feste Version (Digest) setzen, siehe docs/RUNBOOK.md.
+    image: ${STT_IMAGE:-ghcr.io/speaches-ai/speaches:latest-cpu}
+    profiles: [active]
+    restart: unless-stopped
+    ports: ["127.0.0.1:8000:8000"]
+    environment:
+      PRELOAD_MODELS: '["${COFON_STT_MODEL:-Systran/faster-whisper-small}"]'
+      STT_MODEL_TTL: "-1"
+    volumes:
+      - stt-models:/home/ubuntu/.cache/huggingface/hub
+
+  caddy:
+    image: caddy:2
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      COFON_DOMAIN: ${COFON_DOMAIN:-localhost}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+
+volumes:
+  stt-models:
+  caddy-data:

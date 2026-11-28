@@ -1,0 +1,35 @@
+# Postgres mit TLS-Pflicht. Vorher einmal: sh deploy/scripts/gen-db-certs.sh <IP-oder-Name>
+name: cofon
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cofon_owner
+      POSTGRES_DB: cofon
+      POSTGRES_PASSWORD: ${COFON_DB_OWNER_PASSWORD:?COFON_DB_OWNER_PASSWORD fehlt in .env}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/certs/server.crt
+      - -c
+      - ssl_key_file=/certs/server.key
+      - -c
+      - ssl_min_protocol_version=TLSv1.2
+      - -c
+      - hba_file=/etc/cofon/pg_hba.conf
+    ports: ["${COFON_DB_BIND:-127.0.0.1}:5432:5432"]
+    volumes:
+      - ${COFON_DB_DATA:-pgdata}:/var/lib/postgresql/data
+      - ./deploy/certs:/certs:ro
+      - ./deploy/postgres/pg_hba.conf:/etc/cofon/pg_hba.conf:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "cofon_owner", "-d", "cofon"]
+      interval: 10s
+
+volumes:
+  pgdata:

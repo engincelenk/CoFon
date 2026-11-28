@@ -1,0 +1,30 @@
+#cloud-config
+package_update: true
+package_upgrade: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - unattended-upgrades
+  - age
+  - cryptsetup
+ssh_pwauth: false
+write_files:
+  - path: /etc/ssh/sshd_config.d/10-cofon.conf
+    content: |
+      PasswordAuthentication no
+      PermitRootLogin prohibit-password
+%{ if floating_ip != "" ~}
+  - path: /etc/netplan/60-floating-ip.yaml
+    permissions: "0600"
+    content: |
+      network:
+        version: 2
+        ethernets:
+          eth0:
+            addresses:
+              - ${floating_ip}/32
+%{ endif ~}
+runcmd:
+  - netplan apply
+  - systemctl restart ssh
+  - systemctl enable --now docker

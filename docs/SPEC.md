@@ -93,6 +93,7 @@ Küchendrucker --HTTPS-Polling--> api (CloudPRNT, Admin, Health)
 | 9 | Bon als `text/plain` | Läuft ohne Star-Befehlssatz | Kein Fett/Großdruck; später `starprnt` |
 | 10 | Weiterleitung = Rückruf mit Zusammenfassung; SIP REFER nur zuschaltbar | REFER wird von Carrier-Trunks oft nicht unterstützt | Kein Live-Durchstellen im MVP |
 | 11 | Hosting Hetzner: 2 App-Server, 1 DB-Server | Günstig, EU | DB ist Einzelpunkt; Backups und Wiederanlauf |
+| 12 | Zweiter App-Server als Standby mit umhängbarer IP, Telefonie nur auf dem aktiven | Vermeidet doppelte SIP-Anmeldung und Zertifikate | Umschalten von Hand |
 
 ## 7. Phasen und Abnahmekriterien
 
@@ -119,3 +120,13 @@ Kostensätze stehen in `tenant.yaml` (`rates`).
 - sipgate: Verhalten bei zwei registrierten Instanzen ist ungeklärt.
 - Auftragsverarbeitung und Zero Data Retention je Anbieter müssen schriftlich vorliegen.
 - Name „CoFon": Marke und Domain ungeprüft.
+
+## 10. Stand der Umsetzung
+
+| Phase | Stand | Noch nicht geprüft |
+|---|---|---|
+| 0 bis 2 | umgesetzt, automatische Tests (auch gegen echtes Postgres 16) | – |
+| 3 | umgesetzt, Pipeline mit simulierten Sprach-Ereignissen getestet | echter Anruf, SIP-Anmeldung, Spracherkennung, Antwortzeit |
+| 4 | umgesetzt, CloudPRNT-Ablauf nach Star-Dokumentation getestet | echter Drucker, echter SMS- und E-Mail-Versand |
+| 5 | umgesetzt, getestet | Ansicht auf dem iPhone |
+| 6 | geschrieben | Docker-Build und Terraform (erst in der CI bzw. beim Ausrollen), Backup-Wiederherstellung |

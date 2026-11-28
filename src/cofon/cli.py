@@ -225,8 +225,10 @@ def serve(root: Path, part: str) -> None:
             audit=database.audit_system,
         )
         app = create_app(AppContext(bundles, store, database.ping), admin)
-        # Läuft hinter Caddy, das TLS beendet.
-        uvicorn.run(app, host="0.0.0.0", port=8080, log_config=None, proxy_headers=True)
+
+        # Nur lokal erreichbar; davor steht Caddy mit TLS.
+        host = os.environ.get("COFON_API_HOST", "127.0.0.1")
+        uvicorn.run(app, host=host, port=8080, log_config=None, proxy_headers=True)
         return
 
     notifier = Notifier(sms_from_env(), mail_from_env())
