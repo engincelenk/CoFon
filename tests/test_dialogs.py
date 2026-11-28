@@ -196,3 +196,21 @@ async def test_call_record_has_only_technical_data(make_call, store):
     [record] = store.calls_made
     assert record.outcome == "info"
     assert "offen" not in repr(record)
+
+
+async def test_allergy_sentence_is_not_a_misunderstanding(make_call):
+    call = await make_call()
+    await call.say("eine Currywurst", "Ich habe eine Nussallergie")
+    assert "nicht gefunden" not in call.reply.text, call.transcript
+    assert "noch etwas" in call.reply.text
+    assert call.session.failures == 0
+
+
+async def test_reservation_in_one_sentence(make_call, store):
+    call = await make_call(caller="+491710000011")
+    await call.say("Ich möchte einen Tisch am Freitag um sieben für vier Personen reservieren")
+    await call.say("Muster, Max", "ja")
+    assert "Soll ich so reservieren" in call.reply.text, call.transcript
+    await call.say("ja")
+    [res] = store.reservations
+    assert (res.party, res.at.hour, res.name) == (4, 19, "Muster Max"), call.transcript

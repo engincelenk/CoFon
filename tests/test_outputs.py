@@ -1,7 +1,7 @@
 """Bon, CloudPRNT-Protokoll, SMS/E-Mail und Drucker-Wächter."""
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -135,9 +135,9 @@ def test_health(client):
 
 async def test_unprinted_job_falls_back_to_sms(bundle, store, env):
     outbox = Outbox()
-    later = datetime.now(UTC) + timedelta(minutes=5)
-    worker = _worker(bundle, store, outbox, lambda _t: later)
+    worker = _worker(bundle, store, outbox, lambda _t: NOON)
     store.enqueue_print("BON 7")
+    store.print_jobs[0]["at"] = NOON - timedelta(minutes=5)
     await worker.tick()
     await worker.tick()
     assert [s for s in outbox.sms if s[1] == "BON 7"] == [("+491700000001", "BON 7")]
@@ -190,3 +190,18 @@ async def test_seven_sms_request():
     failing = SevenSms("key", "CoFon", httpx.AsyncClient(transport=rejected))
     with pytest.raises(SendError):
         await failing.send("+491700000000", "x")
+
+
+async def test_preorder_waits_for_opening(bundle, store, env):
+    outbox = Outbox()
+    clock = {"now": NOON.replace(hour=9)}
+    worker = _worker(bundle, store, outbox, lambda _t: clock["now"])
+    store.enqueue_print("VORBESTELLUNG")
+    store.print_jobs[0]["at"] = NOON.replace(hour=8)
+    for moment in (NOON.replace(hour=9), NOON.replace(hour=11, minute=1)):
+        clock["now"] = moment
+        await worker.tick()
+    assert store.next_print_job()
+    clock["now"] = NOON.replace(hour=11, minute=10)
+    await worker.tick()
+    assert store.next_print_job() is None

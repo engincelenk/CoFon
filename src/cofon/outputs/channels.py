@@ -32,7 +32,7 @@ class SevenSms:
     URL = "https://gateway.seven.io/api/sms"
 
     def __init__(self, api_key: str, sender: str, client: httpx.AsyncClient | None = None):
-        self.client = client or httpx.AsyncClient(timeout=10)
+        self.client = client or httpx.AsyncClient(timeout=4)
         self.api_key = api_key
         self.sender = sender[:11]
 
@@ -59,11 +59,11 @@ class SmtpMail:
     def _send(self, message: EmailMessage) -> None:
         context = ssl.create_default_context()
         if self.port == 465:
-            with smtplib.SMTP_SSL(self.host, self.port, context=context, timeout=15) as smtp:
+            with smtplib.SMTP_SSL(self.host, self.port, context=context, timeout=6) as smtp:
                 smtp.login(self.user, self.password)
                 smtp.send_message(message)
             return
-        with smtplib.SMTP(self.host, self.port, timeout=15) as smtp:
+        with smtplib.SMTP(self.host, self.port, timeout=6) as smtp:
             smtp.starttls(context=context)  # ohne TLS wird nicht gesendet
             smtp.login(self.user, self.password)
             smtp.send_message(message)

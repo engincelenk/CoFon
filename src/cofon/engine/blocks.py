@@ -59,6 +59,9 @@ class Route(Block):
         if intent is None:
             if s.slots.get("routed") and (p.done or p.yes_no is False):
                 return "end"
+            if s.slots.get("routed") and p.yes_no is True:
+                engine.ask(s, "Gern. Worum geht es?")
+                return "stay"
             if _find_faq(engine, p.text):
                 intent = "info"
             else:
@@ -454,8 +457,8 @@ class AskDate(Block):
                 s.slots["res_day"] = pending.day
             if pending.clock:
                 s.slots["res_clock"] = pending.clock
-            if pending.number and re.search(r"person|leute|\bzu ", fold(pending.text)):
-                s.slots["party"] = pending.number
+            if pending.party:
+                s.slots["party"] = pending.party
             if pending.day and await self._valid(engine, pending.day):
                 return st.next
         s.slots.pop("res_day", None)
@@ -514,9 +517,10 @@ class AskParty(Block):
         return engine.ask(s, st.prompt)
 
     async def handle(self, engine, s, st, p):
-        if not p.number or not 1 <= p.number <= 200:
+        party = p.party or p.number
+        if not party or not 1 <= party <= 200:
             return "fail"
-        s.slots["party"] = p.number
+        s.slots["party"] = party
         return st.next
 
 

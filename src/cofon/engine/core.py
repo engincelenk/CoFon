@@ -148,6 +148,13 @@ class DialogEngine:
                 await self._goto(session, "flow:handover")
                 return self._reply(session)
 
+        only_warning = (parse.allergy or parse.emergency) and not (
+            parse.items or parse.remove_items or parse.done or parse.yes_no is not None
+        )
+        if only_warning and block not in _FREE_BLOCKS:
+            session.out.append(session.last_question)
+            return self._reply(session)
+
         target = await BLOCKS[block].handle(self, session, self.state(session), parse)
         if target == "fail":
             await self._fail(session)
@@ -156,8 +163,6 @@ class DialogEngine:
         elif target is not None:
             session.failures = 0
             await self._goto(session, target)
-        elif parse.allergy or parse.emergency:
-            session.out.append(session.last_question)
         return self._reply(session)
 
     @staticmethod

@@ -384,6 +384,16 @@ def parse_number(folded: str) -> int | None:
     return None
 
 
+def parse_party(folded: str) -> int | None:
+    match = re.search(r"\b([a-z]+|\d+)\s+(?:personen|person|leute|leuten|erwachsene)\b", folded)
+    if match:
+        return _value(match.group(1))
+    for word, value in (("zweit", 2), ("dritt", 3), ("viert", 4), ("fuenft", 5), ("sechst", 6)):
+        if re.search(rf"\bzu {word}\b", folded):
+            return value
+    return None
+
+
 def parse_phone(folded: str) -> str | None:
     digits = ""
     for token in re.findall(r"\+|[a-z]+|\d+", folded):
@@ -405,7 +415,7 @@ _NAME_PREFIX = re.compile(
 
 
 def parse_name(text: str) -> str | None:
-    rest = _NAME_PREFIX.sub("", text).strip(" .,!?")
+    rest = _NAME_PREFIX.sub("", text).replace(",", " ").strip(" .!?")
     rest = re.sub(r"\s+(bitte|danke)$", "", rest, flags=re.IGNORECASE)
     words = [w for w in rest.split() if re.fullmatch(r"[^\W\d_][^\W\d_'’-]*\.?", w)]
     if not words or len(words) != len(rest.split()) or len(words) > 4:
@@ -441,6 +451,7 @@ def parse(text: str, expect: str, menu: Menu, now: datetime) -> Parse:
     )
     result.day = parse_day(folded, now.date())
     result.number = parse_number(folded)
+    result.party = parse_party(folded)
     result.phone = parse_phone(folded)
     if expect == "name":
         result.name = parse_name(text)

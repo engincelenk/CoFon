@@ -31,6 +31,7 @@ class Parse:
     asap: bool = False
     day: date | None = None
     number: int | None = None
+    party: int | None = None
     phone: str | None = None
     name: str | None = None
     allergy: bool = False

@@ -85,6 +85,7 @@ async def run_line(
     events: Events,
     slot: int,
     runner: WorkerRunner,
+    total_lines: int,
 ) -> None:
     """Eine Leitung: eine SIP-Verbindung, die nacheinander Anrufe annimmt."""
     from pipecat.transports.sip.connection import SIPConnection
@@ -100,7 +101,8 @@ async def run_line(
         registrar=f"{proxy};transport=tls" if proxy else None,
         audio_codecs=("pcma", "pcmu"),
         extra_params=("mediaenc=srtp-mand",),  # unverschlüsselte Medien werden abgelehnt
-        max_concurrent_calls=telephony.max_parallel_calls,
+        # Gilt für den ganzen Prozess, muss bei allen Verbindungen gleich sein.
+        max_concurrent_calls=total_lines,
     )
     transport = SIPTransport(connection, SIPParams(audio_in_enabled=True, audio_out_enabled=True))
     engine = DialogEngine(bundle, store, events=events, nlu=nlu_from_env(), env=dict(os.environ))
@@ -156,18 +158,20 @@ async def serve(bundles: list[TenantBundle], store_for, events_for) -> None:
     quiet_library_logs()
     require_server_certificate_check()
     runner = WorkerRunner(handle_sigterm=True)
-    lines = 0
+    ready = []
     for bundle in bundles:
         if bundle.tenant.telephony is None:
             continue
         if not secrets.optional(bundle.tenant.telephony.sip_user_env):
             log.warning("tenant_without_sip_credentials", extra={"tenant": bundle.tenant.id})
             continue
-        store, events = store_for(bundle), events_for(bundle)
-        for slot in range(bundle.tenant.telephony.max_parallel_calls):
-            await run_line(bundle, store, events, slot, runner)
-            lines += 1
-    if not lines:
+        ready.append(bundle)
+    total = sum(b.tenant.telephony.max_parallel_calls for b in ready)
+    if not total:
         log.warning("no_lines_configured")
         await asyncio.Event().wait()
+    for bundle in ready:
+        store, events = store_for(bundle), events_for(bundle)
+        for slot in range(bundle.tenant.telephony.max_parallel_calls):
+            await run_line(bundle, store, events, slot, runner, total)
     await runner.run()

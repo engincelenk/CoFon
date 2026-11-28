@@ -16,6 +16,8 @@ from cofon.outputs.events import Notifier, owner_contacts
 log = logging.getLogger("cofon.worker")
 
 INTERVAL_SECONDS = 15
+# Nach Ladenöffnung bekommt der Drucker Zeit; kurz nach Ladenschluss wird noch geprüft.
+OPENING_GRACE = timedelta(minutes=3)
 HEARTBEAT = Path("/tmp/cofon-worker-alive")  # noqa: S108 - nur Zeitstempel für den Healthcheck
 
 
@@ -84,6 +86,8 @@ class Worker:
         await self._watch(tenant, store, now)
 
     async def _fallback(self, tenant: Tenant, store, now: datetime) -> None:
+        if not tenant.is_open(now - OPENING_GRACE):
+            return  # Vorbestellungen bleiben liegen, bis der Drucker wieder läuft.
         limit = now - timedelta(seconds=tenant.printer.unprinted_after_seconds)
         sms, email = owner_contacts(tenant)
         for job_id, text in store.overdue_print_jobs(limit):
