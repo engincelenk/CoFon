@@ -99,9 +99,8 @@ def open_database():
     from cofon.data.crypto import parse_master_key
     from cofon.data.postgres import Database
 
-    return Database(
-        required("COFON_DATABASE_URL"), parse_master_key(required("COFON_MASTER_KEY")), max_size=2
-    )
+    master = parse_master_key(required("COFON_MASTER_KEY"))
+    return Database(required("COFON_DATABASE_URL"), master)
 
 
 def db_setup(root: Path) -> None:
@@ -169,6 +168,49 @@ def break_glass(root: Path, tenant_id: str, reason: str) -> None:
     database.close()
 
 
+def serve(root: Path, part: str) -> None:
+    """Dienste für den Betrieb: api, worker, voice."""
+    from cofon import logs
+    from cofon.api.context import AppContext, load_bundles
+    from cofon.outputs.channels import mail_from_env, sms_from_env
+    from cofon.outputs.events import Notifier, TenantEvents
+
+    logs.setup()
+    errors = validate(root)
+    if errors:
+        raise SystemExit("Konfiguration fehlerhaft: " + "; ".join(errors))
+    bundles = load_bundles(root)
+    database = open_database()
+
+    def store(tenant_id: str):
+        tenant = bundles[tenant_id].tenant
+        return database.tenant(tenant_id, tenant.timezone, tenant.reservations.slot_minutes)
+
+    if part == "api":
+        import uvicorn
+
+        from cofon.api.app import create_app
+
+        app = create_app(AppContext(bundles, store, database.ping))
+        # Läuft hinter Caddy, das TLS beendet.
+        uvicorn.run(app, host="0.0.0.0", port=8080, log_config=None, proxy_headers=True)
+        return
+
+    notifier = Notifier(sms_from_env(), mail_from_env())
+    if part == "worker":
+        from cofon.worker import Worker
+
+        asyncio.run(Worker(bundles, store, notifier).run())
+        return
+
+    from cofon.voice import bot
+
+    def events(bundle):
+        return TenantEvents(bundle.tenant, store(bundle.tenant.id), notifier)
+
+    asyncio.run(bot.serve(list(bundles.values()), lambda bundle: store(bundle.tenant.id), events))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cofon")
     parser.add_argument("--root", help="Projektordner mit tenants/ und flows/")
@@ -189,6 +231,8 @@ def build_parser() -> argparse.ArgumentParser:
     glass = commands.add_parser("break-glass", help="Notfalleinsicht, wird protokolliert")
     glass.add_argument("tenant")
     glass.add_argument("--reason", required=True)
+    run = commands.add_parser("serve", help="Dienst starten")
+    run.add_argument("part", choices=["api", "worker", "voice"])
     return parser
 
 
@@ -226,6 +270,8 @@ def main(argv: list[str] | None = None) -> int:
         print("gelöscht" if deleted else "nicht gefunden")
     elif args.command == "break-glass":
         break_glass(root, args.tenant, args.reason)
+    elif args.command == "serve":
+        serve(root, args.part)
     return 0
 
 

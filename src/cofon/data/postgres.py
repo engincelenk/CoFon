@@ -463,6 +463,11 @@ class TenantStore:
     def set_printer_alerted(self, previous: str, problem: str) -> bool:
         """True, wenn diese Instanz die Meldung übernimmt (verhindert doppelte Warnungen)."""
         with self._tx() as cur:
+            # Auch ein Drucker, der sich nie gemeldet hat, braucht eine Zeile.
+            cur.execute(
+                "INSERT INTO printer_status (tenant_id) VALUES (%s) ON CONFLICT DO NOTHING",
+                (self.id,),
+            )
             return bool(
                 cur.execute(
                     "UPDATE printer_status SET alerted = %s WHERE alerted = %s", (problem, previous)

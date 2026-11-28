@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from cofon.models import CallRecord, LiveState, Order, Reservation, Ticket
 
@@ -17,6 +17,9 @@ class MemoryStore:
         self.tickets: list[Ticket] = []
         self.calls: list[CallRecord] = []
         self.reservation_minutes = reservation_minutes
+        self.print_jobs: list[dict] = []
+        self.printer: dict | None = None
+        self.extra_sms = 0
 
     def live_state(self) -> LiveState:
         return self.state
@@ -83,3 +86,62 @@ class MemoryStore:
 
     def record_call(self, record: CallRecord) -> None:
         self.calls.append(record)
+
+    # ------------------------------------------------ Druckaufträge
+
+    def enqueue_print(self, text: str) -> str:
+        job = {"id": str(uuid.uuid4()), "text": text, "status": "pending", "at": datetime.now(UTC)}
+        self.print_jobs.append(job)
+        return job["id"]
+
+    def _open_jobs(self) -> list[dict]:
+        return [j for j in self.print_jobs if j["status"] in ("pending", "sent")]
+
+    def next_print_job(self) -> str | None:
+        jobs = self._open_jobs()
+        return jobs[0]["id"] if jobs else None
+
+    def print_content(self, job_id: str) -> str | None:
+        for job in self._open_jobs():
+            if job["id"] == job_id:
+                job["status"] = "sent"
+                return job["text"]
+        return None
+
+    def mark_printed(self, job_id: str) -> bool:
+        for job in self._open_jobs():
+            if job["id"] == job_id:
+                job["status"] = "printed"
+                return True
+        return False
+
+    def overdue_print_jobs(self, older_than: datetime) -> list[tuple[str, str]]:
+        late = [j for j in self._open_jobs() if j["at"] < older_than]
+        for job in late:
+            job["status"] = "fallback"
+        return [(j["id"], j["text"]) for j in late]
+
+    def printer_polled(self, status_code: str) -> None:
+        alerted = self.printer["alerted"] if self.printer else ""
+        self.printer = {
+            "last_poll": datetime.now(UTC),
+            "status_code": status_code,
+            "alerted": alerted,
+        }
+
+    def printer_status(self) -> dict | None:
+        return self.printer
+
+    def set_printer_alerted(self, previous: str, problem: str) -> bool:
+        if self.printer is None:
+            self.printer = {"last_poll": None, "status_code": "", "alerted": ""}
+        if self.printer["alerted"] != previous:
+            return False
+        self.printer["alerted"] = problem
+        return True
+
+    def add_usage(self, day: date, sms_count: int, cost_cents: float) -> None:
+        self.extra_sms += sms_count
+
+    def purge(self, retention_days: int, now: datetime) -> int:
+        return 0

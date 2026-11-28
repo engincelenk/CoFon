@@ -143,6 +143,8 @@ class Printer(Strict):
     width: int = Field(default=48, ge=32, le=64)
     offline_after_seconds: int = 90
     unprinted_after_seconds: int = 90
+    # Erst auf true setzen, wenn der Testbon Umlaute richtig druckt.
+    umlauts: bool = False
 
 
 class Telephony(Strict):
