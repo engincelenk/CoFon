@@ -81,7 +81,7 @@ async def test_call_through_pipeline(bundle, store):
     await dialog.call_ended()
 
     assert len(store.orders) == 1
-    assert store.calls[0].outcome == "ordered"
+    assert store.calls_made[0].outcome == "ordered"
     assert phone.transcripts_leaked == 0
     await worker.cancel()
     await asyncio.wait_for(running, 10)

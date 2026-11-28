@@ -204,3 +204,18 @@ def test_cli_setup_usage_and_break_glass(owner_url, app_url, monkeypatch, capsys
     assert cli.main([*base, "tenant-delete", "demo-imbiss"]) == 2
     reason = "Test der Einsicht"
     assert cli.main([*base, "break-glass", "demo-imbiss", "--reason", reason]) == 0
+
+
+def test_admin_user_and_system_audit(owner_url, db, master):
+    from cofon.data.postgres import save_admin_user
+
+    save_admin_user(owner_url, master, "chef", "hash", "JBSWY3DPEHPK3PXP")
+    users = db.admin_users()
+    assert users.get("chef").totp_secret == "JBSWY3DPEHPK3PXP"
+    assert users.get("nobody") is None
+    assert users.use_totp_step("chef", 10)
+    assert not users.use_totp_step("chef", 10)
+    db.audit_system("admin:chef", "login")
+    with psycopg.connect(owner_url) as conn:
+        stored = conn.execute("SELECT totp_secret FROM admin_users").fetchone()[0]
+    assert b"JBSWY3DP" not in bytes(stored)

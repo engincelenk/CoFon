@@ -16,7 +16,8 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from cofon.data.crypto import TenantCipher, unwrap_dek, wrap_dek
+from cofon.api.auth import AdminUser
+from cofon.data.crypto import TenantCipher, open_sealed, seal, unwrap_dek, wrap_dek
 from cofon.models import CallRecord, LiveState, Order, OrderLine, Reservation, Ticket
 
 APP_ROLE = "cofon_app"
@@ -119,8 +120,55 @@ class Database:
             self._ciphers[tenant_id] = TenantCipher(tenant_id, dek)
         return self._ciphers[tenant_id]
 
+    def audit_system(self, actor: str, action: str, detail: str = "") -> None:
+        """Ereignisse ohne Mandantenbezug, z. B. Admin-Anmeldungen."""
+        with self.tenant_tx("_system") as cur:
+            cur.execute("SELECT audit_append('_system', %s, %s, %s)", (actor, action, detail))
+
+    def admin_users(self) -> PgAdminUsers:
+        return PgAdminUsers(self)
+
     def tenant(self, tenant_id: str, timezone: str, reservation_minutes: int = 120) -> TenantStore:
         return TenantStore(self, tenant_id, ZoneInfo(timezone), reservation_minutes)
+
+
+class PgAdminUsers:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def get(self, username: str) -> AdminUser | None:
+        with self.db.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT password_hash, totp_secret FROM admin_users WHERE username = %s",
+                (username,),
+            ).fetchone()
+        if not row:
+            return None
+        secret = open_sealed(self.db._master, bytes(row[1]), f"totp:{username}").decode()
+        return AdminUser(username, row[0], secret)
+
+    def use_totp_step(self, username: str, step: int) -> bool:
+        with self.db.pool.connection() as conn:
+            return bool(
+                conn.execute(
+                    "UPDATE admin_users SET last_totp = %s WHERE username = %s AND last_totp < %s",
+                    (step, username, step),
+                ).rowcount
+            )
+
+
+def save_admin_user(
+    owner_url: str, master_key: bytes, username: str, password_hash: str, totp_secret: str
+) -> None:
+    sealed = seal(master_key, totp_secret.encode(), f"totp:{username}")
+    with psycopg.connect(owner_url) as conn:
+        conn.execute(
+            "INSERT INTO admin_users (username, password_hash, totp_secret) VALUES (%s, %s, %s) "
+            "ON CONFLICT (username) DO UPDATE SET password_hash = excluded.password_hash, "
+            "totp_secret = excluded.totp_secret, last_totp = 0",
+            (username, password_hash, sealed),
+        )
+        conn.execute("SELECT audit_append('_system', 'cli', 'admin_saved', %s)", (username,))
 
 
 class TenantStore:

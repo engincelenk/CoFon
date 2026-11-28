@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 
 from cofon.models import CallRecord, LiveState, Order, Reservation, Ticket
@@ -15,7 +15,7 @@ class MemoryStore:
         self.orders: list[Order] = []
         self.reservations: list[Reservation] = []
         self.tickets: list[Ticket] = []
-        self.calls: list[CallRecord] = []
+        self.calls_made: list[CallRecord] = []
         self.reservation_minutes = reservation_minutes
         self.print_jobs: list[dict] = []
         self.printer: dict | None = None
@@ -85,7 +85,7 @@ class MemoryStore:
         return saved
 
     def record_call(self, record: CallRecord) -> None:
-        self.calls.append(record)
+        self.calls_made.append(record)
 
     # ------------------------------------------------ Druckaufträge
 
@@ -145,3 +145,22 @@ class MemoryStore:
 
     def purge(self, retention_days: int, now: datetime) -> int:
         return 0
+
+    # ------------------------------------------------ Admin
+
+    def set_live_state(self, state: LiveState, actor: str) -> None:
+        self.state = state
+
+    def calls(self, limit: int = 100) -> list[dict]:
+        return [asdict(c) for c in reversed(self.calls_made)][:limit]
+
+    def usage(self, first: date, last: date) -> dict:
+        rows = [c for c in self.calls_made if first <= c.started_at.date() <= last]
+        return {
+            "calls": len(rows),
+            "seconds": sum(c.duration_s for c in rows),
+            "sms_count": sum(c.sms_count for c in rows),
+            "llm_in": sum(c.llm_in for c in rows),
+            "llm_out": sum(c.llm_out for c in rows),
+            "cost_cents": sum(c.cost_cents for c in rows),
+        }

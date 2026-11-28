@@ -193,6 +193,6 @@ async def test_call_record_has_only_technical_data(make_call, store):
     await call.say("Wann habt ihr offen?")
     await call.engine.finish(call.session)
     await call.engine.finish(call.session)
-    [record] = store.calls
+    [record] = store.calls_made
     assert record.outcome == "info"
     assert "offen" not in repr(record)

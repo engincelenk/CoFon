@@ -168,6 +168,31 @@ def break_glass(root: Path, tenant_id: str, reason: str) -> None:
     database.close()
 
 
+def admin_add(username: str) -> None:
+    """Admin-Benutzer anlegen oder Passwort und TOTP neu setzen."""
+    import getpass
+
+    import pyotp
+
+    from cofon.api.auth import MIN_PASSWORD, hasher
+    from cofon.data.crypto import parse_master_key
+    from cofon.data.postgres import save_admin_user
+
+    owner = required("COFON_ADMIN_DATABASE_URL")
+    master = parse_master_key(required("COFON_MASTER_KEY"))
+    password = getpass.getpass(f"Neues Passwort (mind. {MIN_PASSWORD} Zeichen): ")
+    if len(password) < MIN_PASSWORD:
+        raise SystemExit("Passwort zu kurz.")
+    if password != getpass.getpass("Wiederholen: "):
+        raise SystemExit("Passwörter stimmen nicht überein.")
+    secret = pyotp.random_base32()
+    save_admin_user(owner, master, username, hasher.hash(password), secret)
+    uri = pyotp.TOTP(secret).provisioning_uri(name=username, issuer_name="CoFon")
+    print("In der Authenticator-App als Schlüssel eingeben (wird nur jetzt angezeigt):")
+    print(f"  {secret}")
+    print(f"  {uri}")
+
+
 def serve(root: Path, part: str) -> None:
     """Dienste für den Betrieb: api, worker, voice."""
     from cofon import logs
@@ -189,9 +214,17 @@ def serve(root: Path, part: str) -> None:
     if part == "api":
         import uvicorn
 
+        from cofon.api.admin import Admin
         from cofon.api.app import create_app
+        from cofon.api.auth import Sessions, Throttle
 
-        app = create_app(AppContext(bundles, store, database.ping))
+        admin = Admin(
+            users=database.admin_users(),
+            sessions=Sessions(required("COFON_SESSION_SECRET")),
+            throttle=Throttle(),
+            audit=database.audit_system,
+        )
+        app = create_app(AppContext(bundles, store, database.ping), admin)
         # Läuft hinter Caddy, das TLS beendet.
         uvicorn.run(app, host="0.0.0.0", port=8080, log_config=None, proxy_headers=True)
         return
@@ -231,6 +264,8 @@ def build_parser() -> argparse.ArgumentParser:
     glass = commands.add_parser("break-glass", help="Notfalleinsicht, wird protokolliert")
     glass.add_argument("tenant")
     glass.add_argument("--reason", required=True)
+    admin = commands.add_parser("admin", help="Admin-Benutzer anlegen")
+    admin.add_argument("username")
     run = commands.add_parser("serve", help="Dienst starten")
     run.add_argument("part", choices=["api", "worker", "voice"])
     return parser
@@ -270,6 +305,8 @@ def main(argv: list[str] | None = None) -> int:
         print("gelöscht" if deleted else "nicht gefunden")
     elif args.command == "break-glass":
         break_glass(root, args.tenant, args.reason)
+    elif args.command == "admin":
+        admin_add(args.username)
     elif args.command == "serve":
         serve(root, args.part)
     return 0

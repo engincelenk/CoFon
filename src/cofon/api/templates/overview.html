@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Kunden</h1>
+{% for t in tenants %}
+<div class="card">
+  <span class="dot {{ t.light }}" title="{{ t.light }}"></span>
+  <a href="/admin/tenant/{{ t.id }}">{{ t.name }}</a>
+  <div><small>Anrufe heute: {{ t.calls_today }} · Monat: {{ t.minutes_month }} Min. ·
+    Kosten ca. {{ "%.2f"|format(t.cost_month) }} €</small></div>
+  {% for note in t.notes %}<div><small>{{ note }}</small></div>{% endfor %}
+</div>
+{% else %}
+<p>Keine Kunden konfiguriert.</p>
+{% endfor %}
+{% endblock %}

@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ tenant.name }}</h1>
+{% if saved %}<p class="card">Gespeichert. Gilt ab dem nächsten Anruf.</p>{% endif %}
+
+<form class="card" method="post" action="/admin/tenant/{{ tenant.id }}/switches">
+  <input type="hidden" name="csrf" value="{{ session.c }}">
+  <h2>Schalter</h2>
+  <label>Wartezeit in Minuten (leer = automatisch)
+    <input type="number" name="wait_minutes" min="0" max="240"
+      value="{{ live.wait_minutes if live.wait_minutes is not none else '' }}"></label>
+  <label>Annahme {% if paused %}(pausiert bis {{ paused }}){% endif %}
+    <select name="pause">
+      <option value="keep">unverändert</option>
+      <option value="resume">Bestellungen annehmen</option>
+      <option value="20">20 Minuten pausieren</option>
+      <option value="60">60 Minuten pausieren</option>
+      <option value="today">für heute pausieren</option>
+    </select></label>
+  <h3>Ausverkauft</h3>
+  {% for item in menu.items %}
+  <label><input type="checkbox" name="sold_out" value="{{ item.id }}"
+    {% if item.id in live.sold_out %}checked{% endif %}> {{ item.name }}</label>
+  {% endfor %}
+  <button>Speichern</button>
+</form>
+
+<h2>Anrufe</h2>
+{% for c in calls %}
+<div class="card">{{ c.when }} · {{ c.outcome }}<br>
+  <small>{{ c.duration_s }} s · {{ c.sms_count }} SMS · {{ "%.3f"|format(c.cost_cents|float / 100) }} €</small>
+</div>
+{% else %}
+<p>Noch keine Anrufe.</p>
+{% endfor %}
+{% endblock %}
