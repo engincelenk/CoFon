@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from fastapi import FastAPI, HTTPException, Request
 
 from cofon.api import admin as admin_pages
 from cofon.api import cloudprnt
 from cofon.api.context import AppContext
+from cofon.worker import VOICE_SILENT_AFTER
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -42,6 +45,20 @@ def create_app(context: AppContext, admin: admin_pages.Admin | None = None) -> F
             raise HTTPException(503) from exc
         if not ok:
             raise HTTPException(503)
+        return {"status": "ok"}
+
+    @app.get("/health/services")
+    def services():
+        """Für die externe Überwachung: 503, wenn Worker oder Telefon schweigen."""
+        if admin is None or admin.beats is None:
+            raise HTTPException(404)
+        expected = ["worker"] + [
+            f"voice:{b.tenant.id}" for b in context.bundles.values() if b.tenant.telephony
+        ]
+        beats, now = admin.beats(), datetime.now(UTC)
+        silent = [n for n in expected if n not in beats or now - beats[n] > VOICE_SILENT_AFTER]
+        if silent:
+            raise HTTPException(503, "Dienst meldet sich nicht")
         return {"status": "ok"}
 
     return app

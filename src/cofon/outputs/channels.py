@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import logging
 import smtplib
 import ssl
+import time
 from email.message import EmailMessage
 from typing import Protocol
 
@@ -76,6 +79,36 @@ class SmtpMail:
             await asyncio.to_thread(self._send, message)
         except (OSError, smtplib.SMTPException) as exc:
             raise SendError(type(exc).__name__) from exc
+
+
+class WebhookSender:
+    """Signierte Meldung an ein System des Kunden. Nur https, keine Weiterleitungen."""
+
+    def __init__(self, secret_for, client: httpx.AsyncClient | None = None, now=time.time):
+        self.secret_for = secret_for  # tenant_id -> Geheimnis
+        self.client = client or httpx.AsyncClient(timeout=5, follow_redirects=False)
+        self.now = now
+
+    async def send(self, url: str, tenant_id: str, body: str) -> None:
+        secret = self.secret_for(tenant_id)
+        if not url.startswith("https://") or not secret:
+            raise SendError("webhook_config")
+        stamp = str(int(self.now()))
+        signature = hmac.new(secret.encode(), f"{stamp}.{body}".encode(), hashlib.sha256)
+        try:
+            response = await self.client.post(
+                url,
+                content=body.encode(),
+                headers={
+                    "Content-Type": "application/json",
+                    "CoFon-Timestamp": stamp,
+                    "CoFon-Signature": f"v1={signature.hexdigest()}",
+                },
+            )
+        except httpx.HTTPError as exc:
+            raise SendError(type(exc).__name__) from exc
+        if not 200 <= response.status_code < 300:
+            raise SendError(f"http_{response.status_code}")
 
 
 def sms_from_env() -> Sms | None:

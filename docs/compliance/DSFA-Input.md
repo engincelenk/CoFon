@@ -19,7 +19,7 @@ Anruf -> Spracherkennung (flüchtig) -> fester Dialog -> strukturiertes Ergebnis
 | Unbefugter Zugriff auf Datenbank | Verschlüsselung je Mandant, RLS, TLS, Firewall | niedrig bis mittel |
 | Kompromittierter App-Server | Härtung, nur SSH-Schlüssel, Updates | mittel |
 | Mandanten sehen fremde Daten | RLS, getrennte Schlüssel, Tests | niedrig |
-| Falsch verstandene Bestellung oder Allergie | Rückbestätigung; Allergien wörtlich, nie bewertet | mittel |
+| Falsch verstandene Bestellung oder Allergie | Rückbestätigung der Bestellung; Allergien wörtlich notiert, nicht zurückgelesen, nie bewertet | mittel |
 | Anrufer weiß nicht, dass es eine KI ist | Hinweis am Anfang, nicht unterbrechbar | niedrig |
 | Missbrauch (Scherzbestellungen) | Tageslimit je Nummer, Rückruf bei großen Bestellungen | mittel |
 | Transkript gerät in Logs | Positivliste, Bibliotheks-Logs aus, Tests | niedrig |

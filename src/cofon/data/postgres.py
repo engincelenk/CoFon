@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import date, datetime, timedelta
@@ -18,17 +19,40 @@ from psycopg_pool import ConnectionPool
 
 from cofon.api.auth import AdminUser
 from cofon.data.crypto import TenantCipher, open_sealed, seal, unwrap_dek, wrap_dek
-from cofon.models import CallRecord, LiveState, Order, OrderLine, Reservation, Ticket
+from cofon.models import (
+    CallRecord,
+    LiveState,
+    Message,
+    Order,
+    OrderLine,
+    Planner,
+    Reservation,
+    Ticket,
+)
 
 APP_ROLE = "cofon_app"
+# Wartezeit je Zustellversuch in Sekunden; danach gilt die Nachricht als gescheitert.
+RETRY_SECONDS = (30, 60, 300, 900, 3600, 14400)
 
 
 # ---------------------------------------------------------------- Einrichtung (Eigentümer)
 
 
+def _connect_with_retry(url: str, seconds: int = 60) -> psycopg.Connection:
+    """Beim ersten Start ist die Datenbank oft noch nicht bereit."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return psycopg.connect(url, autocommit=True)
+        except psycopg.OperationalError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(2)
+
+
 def migrate(owner_url: str, app_password: str | None = None) -> list[str]:
     applied: list[str] = []
-    with psycopg.connect(owner_url, autocommit=True) as conn:
+    with _connect_with_retry(owner_url) as conn:
         conn.execute("SELECT pg_advisory_lock(hashtext('cofon:migrate'))")
         if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (APP_ROLE,)).fetchone():
             conn.execute(
@@ -120,6 +144,18 @@ class Database:
             self._ciphers[tenant_id] = TenantCipher(tenant_id, dek)
         return self._ciphers[tenant_id]
 
+    def beat(self, name: str) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO heartbeats (name, at) VALUES (%s, now()) "
+                "ON CONFLICT (name) DO UPDATE SET at = now()",
+                (name,),
+            )
+
+    def beats(self) -> dict[str, datetime]:
+        with self.pool.connection() as conn:
+            return dict(conn.execute("SELECT name, at FROM heartbeats").fetchall())
+
     def audit_system(self, actor: str, action: str, detail: str = "") -> None:
         """Ereignisse ohne Mandantenbezug, z. B. Admin-Anmeldungen."""
         with self.tenant_tx("_system") as cur:
@@ -139,13 +175,14 @@ class PgAdminUsers:
     def get(self, username: str) -> AdminUser | None:
         with self.db.pool.connection() as conn:
             row = conn.execute(
-                "SELECT password_hash, totp_secret FROM admin_users WHERE username = %s",
+                "SELECT password_hash, totp_secret, role, session_version "
+                "FROM admin_users WHERE username = %s",
                 (username,),
             ).fetchone()
         if not row:
             return None
         secret = open_sealed(self.db._master, bytes(row[1]), f"totp:{username}").decode()
-        return AdminUser(username, row[0], secret)
+        return AdminUser(username, row[0], secret, row[2], row[3])
 
     def use_totp_step(self, username: str, step: int) -> bool:
         with self.db.pool.connection() as conn:
@@ -156,17 +193,31 @@ class PgAdminUsers:
                 ).rowcount
             )
 
+    def end_sessions(self, username: str) -> None:
+        with self.db.pool.connection() as conn:
+            conn.execute(
+                "UPDATE admin_users SET session_version = session_version + 1 WHERE username = %s",
+                (username,),
+            )
+
 
 def save_admin_user(
-    owner_url: str, master_key: bytes, username: str, password_hash: str, totp_secret: str
+    owner_url: str,
+    master_key: bytes,
+    username: str,
+    password_hash: str,
+    totp_secret: str,
+    role: str = "owner",
 ) -> None:
     sealed = seal(master_key, totp_secret.encode(), f"totp:{username}")
     with psycopg.connect(owner_url) as conn:
         conn.execute(
-            "INSERT INTO admin_users (username, password_hash, totp_secret) VALUES (%s, %s, %s) "
-            "ON CONFLICT (username) DO UPDATE SET password_hash = excluded.password_hash, "
-            "totp_secret = excluded.totp_secret, last_totp = 0",
-            (username, password_hash, sealed),
+            "INSERT INTO admin_users (username, password_hash, totp_secret, role) "
+            "VALUES (%s, %s, %s, %s) ON CONFLICT (username) DO UPDATE SET "
+            "password_hash = excluded.password_hash, totp_secret = excluded.totp_secret, "
+            "role = excluded.role, last_totp = 0, "
+            "session_version = admin_users.session_version + 1",
+            (username, password_hash, sealed, role),
         )
         conn.execute("SELECT audit_append('_system', 'cli', 'admin_saved', %s)", (username,))
 
@@ -187,29 +238,108 @@ class TenantStore:
 
     # ------------------------------------------------ Live-Schalter
 
-    def live_state(self) -> LiveState:
+    def live_state(self, now: datetime | None = None) -> LiveState:
         with self._tx() as cur:
             row = cur.execute(
-                "SELECT sold_out, wait_minutes, paused_until FROM tenant_state"
+                "SELECT sold_out, wait_minutes, paused_until, expires_at FROM tenant_state"
             ).fetchone()
         if not row:
             return LiveState()
-        return LiveState(set(row["sold_out"]), row["wait_minutes"], row["paused_until"])
+        state = LiveState(
+            set(row["sold_out"]), row["wait_minutes"], row["paused_until"], row["expires_at"]
+        )
+        if state.expires_at and state.expires_at <= (now or datetime.now(self.tz)):
+            return LiveState(paused_until=state.paused_until)
+        return state
 
     def set_live_state(self, state: LiveState, actor: str) -> None:
         with self._tx() as cur:
             cur.execute(
-                "INSERT INTO tenant_state (tenant_id, sold_out, wait_minutes, paused_until) "
-                "VALUES (%s, %s, %s, %s) ON CONFLICT (tenant_id) DO UPDATE SET "
+                "INSERT INTO tenant_state "
+                "(tenant_id, sold_out, wait_minutes, paused_until, expires_at) "
+                "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (tenant_id) DO UPDATE SET "
                 "sold_out = excluded.sold_out, wait_minutes = excluded.wait_minutes, "
-                "paused_until = excluded.paused_until",
-                (self.id, sorted(state.sold_out), state.wait_minutes, state.paused_until),
+                "paused_until = excluded.paused_until, expires_at = excluded.expires_at",
+                (
+                    self.id,
+                    sorted(state.sold_out),
+                    state.wait_minutes,
+                    state.paused_until,
+                    state.expires_at,
+                ),
             )
             detail = (
                 f"sold_out={','.join(sorted(state.sold_out))} wait={state.wait_minutes} "
                 f"paused_until={state.paused_until.isoformat() if state.paused_until else ''}"
             )
             cur.execute("SELECT audit_append(%s, %s, 'switches', %s)", (self.id, actor, detail))
+
+    # ------------------------------------------------ Ausgangs-Warteschlange
+
+    def _enqueue(self, cur, messages: list[Message]) -> None:
+        """Muss in derselben Transaktion wie das Ergebnis laufen."""
+        for message in messages:
+            if message.kind == "print":
+                cur.execute(
+                    "INSERT INTO print_jobs (tenant_id, content) VALUES (%s, %s)",
+                    (self.id, self._cipher.encrypt(message.text, "print_jobs")),
+                )
+            else:
+                payload = {"to": message.to, "text": message.text, "subject": message.subject}
+                cur.execute(
+                    "INSERT INTO outbox (tenant_id, kind, payload) VALUES (%s, %s, %s)",
+                    (self.id, message.kind, self._cipher.encrypt(payload, "outbox")),
+                )
+
+    def enqueue(self, messages: list[Message]) -> None:
+        with self._tx() as cur:
+            self._enqueue(cur, messages)
+
+    def claim_messages(self, now: datetime, limit: int = 20) -> list[tuple[str, Message, int]]:
+        """Reserviert fällige Nachrichten. Stürzt der Worker ab, kommen sie später erneut."""
+        claimed = []
+        with self._tx() as cur:
+            rows = cur.execute(
+                "SELECT id, kind, payload, attempts FROM outbox WHERE status = 'pending' "
+                "AND next_try_at <= %s ORDER BY created_at LIMIT %s FOR UPDATE SKIP LOCKED",
+                (now, limit),
+            ).fetchall()
+            for row in rows:
+                attempt = row["attempts"] + 1
+                delay = RETRY_SECONDS[min(attempt, len(RETRY_SECONDS)) - 1]
+                cur.execute(
+                    "UPDATE outbox SET attempts = %s, next_try_at = %s WHERE id = %s",
+                    (attempt, now + timedelta(seconds=delay), row["id"]),
+                )
+                data = self._cipher.decrypt(row["payload"], "outbox")
+                claimed.append((str(row["id"]), Message(row["kind"], **data), attempt))
+        return claimed
+
+    def finish_message(self, message_id: str, error: str = "") -> bool:
+        """True, wenn die Nachricht jetzt endgültig gescheitert ist."""
+        key = uuid.UUID(message_id)
+        with self._tx() as cur:
+            if not error:
+                # Inhalt sofort löschen.
+                cur.execute(
+                    "UPDATE outbox SET status = 'sent', payload = NULL, last_error = '' "
+                    "WHERE id = %s",
+                    (key,),
+                )
+                return False
+            row = cur.execute(
+                "UPDATE outbox SET last_error = %s, status = CASE WHEN attempts >= %s "
+                "THEN 'failed' ELSE status END WHERE id = %s RETURNING status",
+                (error[:100], len(RETRY_SECONDS), key),
+            ).fetchone()
+        return bool(row and row["status"] == "failed")
+
+    def undelivered(self) -> int:
+        with self._tx() as cur:
+            return cur.execute(
+                "SELECT count(*) AS n FROM outbox WHERE status = 'failed' "
+                "OR (status = 'pending' AND attempts > 1)"
+            ).fetchone()["n"]
 
     # ------------------------------------------------ Bestellungen
 
@@ -241,40 +371,63 @@ class TenantStore:
         key = self._cipher.lookup(phone)
         with self._tx() as cur:
             return cur.execute(
-                "SELECT count(*) AS n FROM orders WHERE phone_hmac = %s AND created_at >= %s",
+                "SELECT count(*) AS n FROM orders WHERE phone_hmac = %s AND created_at >= %s "
+                "AND status = 'open'",
                 (key, since),
             ).fetchone()["n"]
 
-    def create_order(self, order: Order) -> Order:
+    def create_order(self, order: Order, messages: Planner | None = None) -> Order:
+        with self._tx() as cur:
+            saved = self._insert_order(cur, order)
+            if messages:
+                self._enqueue(cur, messages(saved))
+        return saved
+
+    def change_order(
+        self, order_id: str, order: Order, messages: Planner | None = None
+    ) -> Order | None:
+        """Ersetzt eine offene Bestellung; die alte bleibt als "replaced" nachvollziehbar."""
+        with self._tx() as cur:
+            replaced = cur.execute(
+                "UPDATE orders SET status = 'replaced' WHERE id = %s AND status = 'open'",
+                (uuid.UUID(order_id),),
+            ).rowcount
+            if not replaced:
+                return None
+            saved = self._insert_order(cur, order)
+            if messages:
+                self._enqueue(cur, messages(saved))
+        return saved
+
+    def _insert_order(self, cur, order: Order) -> Order:
         pii = self._cipher.encrypt(
             {"name": order.name, "phone": order.phone, "note": order.note}, "orders"
         )
         key = self._cipher.lookup(order.phone)
         day: date = order.pickup_at.astimezone(self.tz).date()
-        with self._tx() as cur:
-            number = cur.execute(
-                "INSERT INTO order_counters (tenant_id, day, last) VALUES (%s, %s, 1) "
-                "ON CONFLICT (tenant_id, day) DO UPDATE SET last = order_counters.last + 1 "
-                "RETURNING last",
-                (self.id, day),
-            ).fetchone()["last"]
-            row = cur.execute(
-                "INSERT INTO orders (tenant_id, number, pickup_at, total_cents, lines, "
-                "needs_callback, sms_consent, phone_hmac, pii, created_at) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, coalesce(%s, now())) RETURNING *",
-                (
-                    self.id,
-                    number,
-                    order.pickup_at,
-                    order.total_cents,
-                    Jsonb([asdict(line) for line in order.lines]),
-                    order.needs_callback,
-                    order.sms_consent,
-                    key,
-                    pii,
-                    order.created_at,
-                ),
-            ).fetchone()
+        number = cur.execute(
+            "INSERT INTO order_counters (tenant_id, day, last) VALUES (%s, %s, 1) "
+            "ON CONFLICT (tenant_id, day) DO UPDATE SET last = order_counters.last + 1 "
+            "RETURNING last",
+            (self.id, day),
+        ).fetchone()["last"]
+        row = cur.execute(
+            "INSERT INTO orders (tenant_id, number, pickup_at, total_cents, lines, "
+            "needs_callback, sms_consent, phone_hmac, pii, created_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, coalesce(%s, now())) RETURNING *",
+            (
+                self.id,
+                number,
+                order.pickup_at,
+                order.total_cents,
+                Jsonb([asdict(line) for line in order.lines]),
+                order.needs_callback,
+                order.sms_consent,
+                key,
+                pii,
+                order.created_at,
+            ),
+        ).fetchone()
         return self._order(row)
 
     def find_open_order(self, phone: str, now: datetime) -> Order | None:
@@ -287,14 +440,16 @@ class TenantStore:
             ).fetchone()
         return self._order(row) if row else None
 
-    def cancel_order(self, order_id: str) -> bool:
+    def cancel_order(self, order_id: str, messages: Planner | None = None) -> bool:
         with self._tx() as cur:
-            return bool(
-                cur.execute(
-                    "UPDATE orders SET status = 'cancelled' WHERE id = %s AND status = 'open'",
-                    (uuid.UUID(order_id),),
-                ).rowcount
-            )
+            row = cur.execute(
+                "UPDATE orders SET status = 'cancelled' WHERE id = %s AND status = 'open' "
+                "RETURNING *",
+                (uuid.UUID(order_id),),
+            ).fetchone()
+            if row and messages:
+                self._enqueue(cur, messages(self._order(row)))
+        return bool(row)
 
     def recent_orders(self, since: datetime) -> list[Order]:
         with self._tx() as cur:
@@ -315,35 +470,64 @@ class TenantStore:
             note=pii["note"],
             id=str(row["id"]),
             status=row["status"],
+            sms_consent=row["sms_consent"],
         )
 
-    def reserved_guests(self, start: datetime, end: datetime) -> int:
-        length = timedelta(minutes=self.reservation_minutes)
+    def reserved_guests(self, start: datetime, end: datetime, without: str = "") -> int:
         with self._tx() as cur:
-            return cur.execute(
-                "SELECT coalesce(sum(party), 0) AS n FROM reservations "
-                "WHERE status = 'open' AND at < %s AND at > %s",
-                (end, start - length),
-            ).fetchone()["n"]
+            return self._guests(cur, start, end, without)
 
-    def create_reservation(self, reservation: Reservation) -> Reservation:
+    def _guests(self, cur, start: datetime, end: datetime, without: str) -> int:
+        length = timedelta(minutes=self.reservation_minutes)
+        return cur.execute(
+            "SELECT coalesce(sum(party), 0) AS n FROM reservations "
+            "WHERE status = 'open' AND at < %s AND at > %s AND id::text <> %s",
+            (end, start - length, without),
+        ).fetchone()["n"]
+
+    def create_reservation(
+        self,
+        reservation: Reservation,
+        messages: Planner | None = None,
+        capacity: int | None = None,
+        replaces: str = "",
+    ) -> Reservation | None:
+        """None, wenn kein Platz mehr ist. Prüfen und Anlegen sind gegeneinander gesperrt."""
         pii = self._cipher.encrypt(
             {"name": reservation.name, "phone": reservation.phone, "note": reservation.note},
             "reservations",
         )
+        key = self._cipher.lookup(reservation.phone)
         with self._tx() as cur:
+            if capacity is not None:
+                cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"res:{self.id}",))
+                end = reservation.at + timedelta(minutes=self.reservation_minutes)
+                taken = self._guests(cur, reservation.at, end, replaces)
+                if taken + reservation.party > capacity:
+                    return None
+            if replaces:
+                replaced = cur.execute(
+                    "UPDATE reservations SET status = 'replaced' WHERE id = %s AND status = 'open'",
+                    (uuid.UUID(replaces),),
+                ).rowcount
+                if not replaced:
+                    return None
             row = cur.execute(
-                "INSERT INTO reservations (tenant_id, at, party, phone_hmac, pii) "
-                "VALUES (%s, %s, %s, %s, %s) RETURNING *",
+                "INSERT INTO reservations (tenant_id, at, party, phone_hmac, pii, sms_consent) "
+                "VALUES (%s, %s, %s, %s, %s, %s) RETURNING *",
                 (
                     self.id,
                     reservation.at,
                     reservation.party,
-                    self._cipher.lookup(reservation.phone),
+                    key,
                     pii,
+                    reservation.sms_consent,
                 ),
             ).fetchone()
-        return self._reservation(row)
+            saved = self._reservation(row)
+            if messages:
+                self._enqueue(cur, messages(saved))
+        return saved
 
     def find_open_reservation(self, phone: str, now: datetime) -> Reservation | None:
         key = self._cipher.lookup(phone)
@@ -355,19 +539,20 @@ class TenantStore:
             ).fetchone()
         return self._reservation(row) if row else None
 
-    def cancel_reservation(self, reservation_id: str) -> bool:
+    def cancel_reservation(self, reservation_id: str, messages: Planner | None = None) -> bool:
         with self._tx() as cur:
-            return bool(
-                cur.execute(
-                    "UPDATE reservations SET status = 'cancelled' "
-                    "WHERE id = %s AND status = 'open'",
-                    (uuid.UUID(reservation_id),),
-                ).rowcount
-            )
+            row = cur.execute(
+                "UPDATE reservations SET status = 'cancelled' "
+                "WHERE id = %s AND status = 'open' RETURNING *",
+                (uuid.UUID(reservation_id),),
+            ).fetchone()
+            if row and messages:
+                self._enqueue(cur, messages(self._reservation(row)))
+        return bool(row)
 
     # ------------------------------------------------ Anliegen und Anrufe
 
-    def create_ticket(self, ticket: Ticket) -> Ticket:
+    def create_ticket(self, ticket: Ticket, messages: Planner | None = None) -> Ticket:
         pii = self._cipher.encrypt(
             {"text": ticket.text, "name": ticket.name, "phone": ticket.phone}, "tickets"
         )
@@ -376,7 +561,10 @@ class TenantStore:
                 "INSERT INTO tickets (tenant_id, kind, pii) VALUES (%s, %s, %s) RETURNING id",
                 (self.id, ticket.kind, pii),
             ).fetchone()
-        return Ticket(ticket.kind, ticket.text, ticket.name, ticket.phone, str(row["id"]))
+            saved = Ticket(ticket.kind, ticket.text, ticket.name, ticket.phone, str(row["id"]))
+            if messages:
+                self._enqueue(cur, messages(saved))
+        return saved
 
     def record_call(self, record: CallRecord) -> None:
         day = record.started_at.astimezone(self.tz).date()
@@ -434,6 +622,35 @@ class TenantStore:
                 (first, last),
             ).fetchone()
 
+    def recent_reservations(self, since: datetime) -> list[Reservation]:
+        with self._tx() as cur:
+            rows = cur.execute(
+                "SELECT * FROM reservations WHERE at >= %s ORDER BY at", (since,)
+            ).fetchall()
+        return [self._reservation(row) for row in rows]
+
+    def claim_day_list(self, day: date) -> bool:
+        """True nur beim ersten Aufruf für diesen Tag (auch bei zwei Workern)."""
+        with self._tx() as cur:
+            return bool(
+                cur.execute(
+                    "INSERT INTO order_counters (tenant_id, day, last) VALUES (%s, %s, 0) "
+                    "ON CONFLICT DO NOTHING",
+                    (self.id, date(1900, 1, 1) + (day - date(2000, 1, 1))),
+                ).rowcount
+            )
+
+    def recent_tickets(self, since: datetime) -> list[Ticket]:
+        with self._tx() as cur:
+            rows = cur.execute(
+                "SELECT id, kind, pii FROM tickets WHERE created_at >= %s ORDER BY created_at",
+                (since,),
+            ).fetchall()
+        return [
+            Ticket(row["kind"], id=str(row["id"]), **self._cipher.decrypt(row["pii"], "tickets"))
+            for row in rows
+        ]
+
     # ------------------------------------------------ Druckaufträge
 
     def enqueue_print(self, text: str) -> str:
@@ -475,23 +692,32 @@ class TenantStore:
                 ).rowcount
             )
 
-    def overdue_print_jobs(self, older_than: datetime) -> list[tuple[str, str]]:
-        """Übergibt überfällige Aufträge genau einmal an den Ersatzweg."""
+    def fallback_print_jobs(
+        self, older_than: datetime, messages: Callable[[str], list[Message]]
+    ) -> list[str]:
+        """Überfällige Bons wandern in einer Transaktion in die Warteschlange.
+
+        Der Inhalt wird erst gelöscht, wenn die Ersatznachrichten gespeichert sind.
+        """
+        moved = []
         with self._tx() as cur:
             rows = cur.execute(
                 "SELECT id, content FROM print_jobs WHERE status IN ('pending', 'sent') "
-                "AND created_at < %s AND content IS NOT NULL ORDER BY created_at "
-                "FOR UPDATE SKIP LOCKED",
+                "AND coalesce(sent_at, created_at) < %s AND content IS NOT NULL "
+                "ORDER BY created_at FOR UPDATE SKIP LOCKED",
                 (older_than,),
             ).fetchall()
             for row in rows:
+                planned = messages(self._cipher.decrypt(row["content"], "print_jobs"))
+                if not planned:
+                    continue  # ohne Ersatzweg bleibt der Bon in der Druckschlange
+                self._enqueue(cur, planned)
                 cur.execute(
                     "UPDATE print_jobs SET status = 'fallback', content = NULL WHERE id = %s",
                     (row["id"],),
                 )
-        return [
-            (str(row["id"]), self._cipher.decrypt(row["content"], "print_jobs")) for row in rows
-        ]
+                moved.append(str(row["id"]))
+        return moved
 
     def printer_polled(self, status_code: str) -> None:
         with self._tx() as cur:
@@ -524,18 +750,21 @@ class TenantStore:
 
     # ------------------------------------------------ Löschfristen und Audit
 
-    def purge(self, retention_days: int, now: datetime) -> int:
+    def purge(self, retention_days: int, now: datetime, ticket_days: int | None = None) -> int:
         limit = now - timedelta(days=retention_days)
+        # Anliegen enthalten gesprochene Sätze und werden früher gelöscht.
+        tickets = now - timedelta(days=min(ticket_days or retention_days, retention_days))
         removed = 0
         with self._tx() as cur:
-            for statement in (
-                "DELETE FROM orders WHERE pickup_at < %s",
-                "DELETE FROM reservations WHERE at < %s",
-                "DELETE FROM tickets WHERE created_at < %s",
-                "DELETE FROM calls WHERE started_at < %s",
-                "DELETE FROM print_jobs WHERE created_at < %s",
+            for statement, before in (
+                ("DELETE FROM orders WHERE pickup_at < %s", limit),
+                ("DELETE FROM reservations WHERE at < %s", limit),
+                ("DELETE FROM tickets WHERE created_at < %s", tickets),
+                ("DELETE FROM calls WHERE started_at < %s", limit),
+                ("DELETE FROM print_jobs WHERE created_at < %s", limit),
+                ("DELETE FROM outbox WHERE created_at < %s", tickets),
             ):
-                removed += cur.execute(statement, (limit,)).rowcount
+                removed += cur.execute(statement, (before,)).rowcount
             if removed:
                 cur.execute(
                     "SELECT audit_append(%s, 'worker', 'purge', %s)",

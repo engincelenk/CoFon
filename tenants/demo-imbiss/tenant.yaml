@@ -6,7 +6,7 @@ address: "Beispielstraße 1, 74385 Pleidelsheim"
 timezone: Europe/Berlin
 phone_number: "+4900000000000"
 
-flows: [order_pickup, reservation, cancel, info, group_request, complaint, handover]
+flows: [order_pickup, reservation, cancel, change, status, info, group_request, complaint, handover]
 
 opening_hours:
   mon: ["11:00-14:30", "17:00-22:00"]
@@ -43,11 +43,11 @@ faq:
     answer: "Parkplätze gibt es direkt vor dem Laden."
   - keywords: [vegetarisch, vegan]
     answer: "Vegetarisch sind der Falafel-Döner und die Pommes. Der Falafel-Döner ohne Soße ist vegan."
-  - keywords: [liefern, lieferung, lieferdienst]
+  - keywords: [liefer]
     answer: "Wir liefern nicht. Sie können telefonisch zur Abholung bestellen."
   - keywords: [halal]
     answer: "Bitte fragen Sie dazu direkt unser Team. Ich kann gern einen Rückruf notieren."
-  - keywords: [karte, "kartenzahlung", bezahlen]
+  - keywords: [kartenzahlung, "ec karte", kreditkarte, bezahlen]
     answer: "Sie zahlen bei Abholung, bar oder mit Karte."
 
 notifications:

@@ -117,6 +117,64 @@ def test_forged_cookie_is_rejected(client):
     assert client.get("/admin").status_code == 303
 
 
+def test_logout_invalidates_the_old_cookie(client, users):
+    login(client)
+    old = client.cookies.get("cofon_admin")
+    client.post("/admin/logout", data={"csrf": csrf(client)})
+    client.cookies.set("cofon_admin", old)
+    assert client.get("/admin").status_code == 303
+
+
+def test_session_has_a_maximum_lifetime():
+    now = {"t": 1_000_000}
+    sessions = Sessions("x" * 44, now=lambda: now["t"])
+    token = sessions.issue("chef")
+    first = sessions.read(token)
+    for _ in range(30):
+        now["t"] += 20 * 60
+        session = sessions.read(token)
+        if session is None:
+            break
+        token = sessions.issue("chef", 1, session["c"], session["s"])
+    assert sessions.read(token) is None
+    assert now["t"] - first["s"] <= 9 * 60 * 60
+
+
+def test_strangers_cannot_lock_out_the_operator(users):
+    throttle = Throttle()
+    for _ in range(5):
+        throttle.fail("user:chef:203.0.113.9")
+    assert not throttle.blocked("user:chef:198.51.100.1")
+
+
+def test_totp_rejects_unicode_digits(users):
+    assert not verify_login(users, "chef", PASSWORD, "١٢٣٤٥٦")
+
+
+def test_config_view_shows_no_secrets_and_only_for_owner(client, users, monkeypatch):
+    monkeypatch.setenv("DEMO_IMBISS_PRINTER_TOKEN", "streng-geheimer-wert-1234567890")
+    login(client)
+    page = client.get("/admin/tenant/demo-imbiss/config").text
+    assert "DEMO_IMBISS_PRINTER_TOKEN: gesetzt" in page and "30 Tage" in page
+    assert "streng-geheimer" not in page
+    users.users["chef"].role = "support"
+    assert client.get("/admin/tenant/demo-imbiss/config").status_code == 403
+    assert client.get("/admin/tenant/demo-imbiss").status_code == 200
+
+
+def test_switches_expire_unless_permanent(client, store):
+    login(client)
+    client.post(
+        "/admin/tenant/demo-imbiss/switches", data={"csrf": csrf(client), "sold_out": ["pommes"]}
+    )
+    assert store.state.expires_at is not None
+    client.post(
+        "/admin/tenant/demo-imbiss/switches",
+        data={"csrf": csrf(client), "sold_out": ["pommes"], "permanent": "1"},
+    )
+    assert store.state.expires_at is None
+
+
 def test_unknown_tenant(client):
     login(client)
     assert client.get("/admin/tenant/gibtsnicht").status_code == 404

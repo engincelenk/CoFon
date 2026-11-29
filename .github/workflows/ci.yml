@@ -37,6 +37,38 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
       - run: terraform -chdir=deploy/terraform init -backend=false
       - run: terraform -chdir=deploy/terraform validate
-      - run: for f in deploy/scripts/*.sh; do sh -n "$f"; done
+      - run: for f in deploy/scripts/*.sh; do bash -n "$f"; done
       - run: cp .env.example .env && COFON_DB_OWNER_PASSWORD=ci docker compose -f compose.yaml -f compose.db.yaml --profile active config -q
       - run: docker build -t cofon:ci .
+      - name: Stack starten und Gesundheit prüfen
+        run: |
+          set -e
+          sudo sh deploy/scripts/gen-db-certs.sh 127.0.0.1
+          key() { openssl rand -base64 32; }
+          pw() { openssl rand -hex 24; }
+          OWNER=$(pw); APP=$(pw)
+          cat > .env <<EOF
+          COFON_DB_OWNER_PASSWORD=$OWNER
+          COFON_DB_APP_PASSWORD=$APP
+          COFON_ADMIN_DATABASE_URL=postgresql://cofon_owner:$OWNER@127.0.0.1:5432/cofon?sslmode=verify-full&sslrootcert=/certs/ca.crt
+          COFON_DATABASE_URL=postgresql://cofon_app:$APP@127.0.0.1:5432/cofon?sslmode=verify-full&sslrootcert=/certs/ca.crt
+          COFON_MASTER_KEY=$(key)
+          COFON_SESSION_SECRET=$(key)
+          EOF
+          docker tag cofon:ci cofon:latest
+          docker compose -f compose.yaml -f compose.db.yaml up -d --no-build db migrate api worker
+          for i in $(seq 1 60); do curl -fs http://127.0.0.1:8080/health && break; sleep 3; done
+          curl -fs http://127.0.0.1:8080/health
+          curl -fs http://127.0.0.1:8080/admin/login >/dev/null
+          sleep 15
+          docker compose -f compose.yaml -f compose.db.yaml ps
+          test "$(docker compose -f compose.yaml -f compose.db.yaml ps --status running -q worker | wc -l)" = 1
+      - name: Backup und Wiederherstellung proben
+        run: |
+          set -e
+          sudo apt-get update -qq && sudo apt-get install -y -qq age >/dev/null
+          age-keygen -o /tmp/age.key 2>/dev/null
+          COFON_BACKUP_RECIPIENT=$(age-keygen -y /tmp/age.key) COFON_BACKUP_DIR=/tmp/backups bash deploy/scripts/backup.sh
+          echo JA | bash deploy/scripts/restore.sh /tmp/backups/*.dump.age /tmp/age.key
+      - if: failure()
+        run: docker compose -f compose.yaml -f compose.db.yaml logs --tail 80

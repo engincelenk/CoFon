@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>{{ tenant.name }}</h1>
+{% if session.role == "owner" %}<p><a href="/admin/tenant/{{ tenant.id }}/config">Konfiguration und Löschfristen ansehen</a></p>{% endif %}
 {% if saved %}<p class="card">Gespeichert. Gilt ab dem nächsten Anruf.</p>{% endif %}
 
 <form class="card" method="post" action="/admin/tenant/{{ tenant.id }}/switches">
@@ -22,13 +23,14 @@
   <label><input type="checkbox" name="sold_out" value="{{ item.id }}"
     {% if item.id in live.sold_out %}checked{% endif %}> {{ item.name }}</label>
   {% endfor %}
+  <label><input type="checkbox" name="permanent" value="1" {% if (live.sold_out or live.wait_minutes is not none) and not live.expires_at %}checked{% endif %}> dauerhaft (sonst nur bis Ladenschluss)</label>
   <button>Speichern</button>
 </form>
 
 <h2>Anrufe</h2>
 {% for c in calls %}
 <div class="card">{{ c.when }} · {{ c.outcome }}<br>
-  <small>{{ c.duration_s }} s · {{ c.sms_count }} SMS · {{ "%.3f"|format(c.cost_cents|float / 100) }} €</small>
+  <small>{{ c.duration_s }} s ·{% if c.sms_count %} {{ c.sms_count }} SMS ·{% endif %} {{ "%.3f"|format(c.cost_cents|float / 100) }} €</small>
 </div>
 {% else %}
 <p>Noch keine Anrufe.</p>

@@ -8,15 +8,15 @@ from conftest import NOON
 
 
 async def test_order_complete(make_call, store):
-    call = await make_call()
+    call = await make_call(caller="+491710000000")
     assert AI_DISCLOSURE in call.reply.text
     await call.say("Ich möchte zwei Döner und eine Cola bestellen")
     assert "klein oder groß" in call.reply.text, call.transcript
     await call.say("groß", "das war's")
     assert "18 Euro 50" in call.reply.text, call.transcript
     await call.say("ja", "so schnell wie möglich", "Mein Name ist Muster")
-    assert "Telefonnummer" in call.reply.text, call.transcript
-    await call.say("0171 000 0000", "ja")
+    assert "Nummer" in call.reply.text, call.transcript
+    await call.say("ja")
     assert "SMS" in call.reply.text, call.transcript
     await call.say("ja")
     assert call.reply.done, call.transcript
@@ -67,7 +67,7 @@ async def test_paused_rejects_orders(make_call, store):
     store.state = LiveState(paused_until=NOON + timedelta(minutes=30))
     call = await make_call()
     await call.say("Ich möchte etwas bestellen")
-    assert call.reply.done
+    assert "zurückrufen" in call.reply.text, call.transcript
     assert not store.orders
 
 
@@ -104,7 +104,7 @@ async def test_reservation(make_call, store):
     await call.say("Ich möchte einen Tisch reservieren")
     await call.say("am Freitag", "um 19 Uhr", "vier Personen", "Beispiel", "ja")
     assert "Soll ich so reservieren" in call.reply.text, call.transcript
-    await call.say("ja")
+    await call.say("ja", "nein")
     [res] = store.reservations
     assert (res.at.day, res.at.hour, res.party) == (4, 19, 4), call.transcript
 
@@ -135,7 +135,7 @@ async def test_cancel_order(make_call, store):
     first = await make_call(caller="+491710000007")
     await first.say("eine Currywurst", "das war's", "ja", "in 60 Minuten", "Muster", "ja", "nein")
     call = await make_call(caller="+491710000007")
-    await call.say("Ich möchte stornieren", "ja")
+    await call.say("Ich möchte stornieren")
     assert "Bestellung" in call.reply.text, call.transcript
     await call.say("ja")
     assert store.orders[0].status == "cancelled"
@@ -211,6 +211,6 @@ async def test_reservation_in_one_sentence(make_call, store):
     await call.say("Ich möchte einen Tisch am Freitag um sieben für vier Personen reservieren")
     await call.say("Muster, Max", "ja")
     assert "Soll ich so reservieren" in call.reply.text, call.transcript
-    await call.say("ja")
+    await call.say("ja", "nein")
     [res] = store.reservations
     assert (res.party, res.at.hour, res.name) == (4, 19, "Muster Max"), call.transcript

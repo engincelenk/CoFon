@@ -39,9 +39,15 @@ states:
     block: confirm
     prompt: "{party} Personen, {date} {time_spoken}, auf den Namen {name}. Soll ich so reservieren?"
     on_no: date
+    next: sms
+  sms:
+    block: sms_consent
+    prompt: "Möchten Sie eine Bestätigung per SMS?"
     next: submit
   submit:
     block: submit_reservation
+    taken: "Dieser Zeitpunkt ist gerade vergeben worden."
+    back: time
     done: "Ihr Tisch ist reserviert. Wir freuen uns auf Sie."
     next: end
   end:

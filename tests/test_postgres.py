@@ -12,7 +12,7 @@ from cofon import cli
 from cofon.data import crypto
 from cofon.data.postgres import Database, delete_tenant, migrate, provision_tenant
 from cofon.engine import DialogEngine
-from cofon.models import LiveState, Order, OrderLine, Reservation, Ticket
+from cofon.models import LiveState, Message, Order, OrderLine, Reservation, Ticket
 from conftest import NOON, ROOT, Call
 
 APP_PASSWORD = "test-only-password"
@@ -162,8 +162,18 @@ def test_print_queue(alpha, beta):
     assert alpha.mark_printed(job)
     assert alpha.next_print_job() is None
     late = alpha.enqueue_print("zu spät")
-    assert alpha.overdue_print_jobs(NOON + timedelta(days=3650)) == [(late, "zu spät")]
-    assert alpha.overdue_print_jobs(NOON + timedelta(days=3650)) == []
+    future = NOON + timedelta(days=3650)
+    plan = lambda bon: [Message("sms", bon, "+49170")]  # noqa: E731
+    assert alpha.fallback_print_jobs(future, lambda _b: []) == []
+    assert alpha.fallback_print_jobs(future, plan) == [late]
+    assert alpha.fallback_print_jobs(future, plan) == []
+    [(message_id, message, attempt)] = alpha.claim_messages(future)
+    assert (message.text, message.to, attempt) == ("zu spät", "+49170", 1)
+    assert alpha.claim_messages(future) == []  # schon reserviert
+    assert not alpha.finish_message(message_id, "down")
+    assert alpha.claim_messages(future + timedelta(minutes=2))[0][2] == 2
+    alpha.finish_message(message_id)
+    assert alpha.claim_messages(future + timedelta(days=1)) == []
 
 
 async def test_dialog_against_postgres(bundle, owner_url, db, master):
@@ -219,3 +229,44 @@ def test_admin_user_and_system_audit(owner_url, db, master):
     with psycopg.connect(owner_url) as conn:
         stored = conn.execute("SELECT totp_secret FROM admin_users").fetchone()[0]
     assert b"JBSWY3DP" not in bytes(stored)
+
+
+def test_result_and_messages_are_one_transaction(alpha):
+    def broken(_saved):
+        raise RuntimeError("Planung fehlgeschlagen")
+
+    before = len(alpha.recent_orders(NOON - timedelta(days=1)))
+    with pytest.raises(RuntimeError):
+        alpha.create_order(_order(phone="+491710000150"), broken)
+    assert len(alpha.recent_orders(NOON - timedelta(days=1))) == before
+
+
+def test_capacity_and_replacement(alpha):
+    at = NOON + timedelta(days=20)
+    first = alpha.create_reservation(
+        Reservation(at=at, party=6, name="A", phone="+491710000151"), capacity=8
+    )
+    other = Reservation(at=at, party=3, name="B", phone="+491710000152")
+    assert alpha.create_reservation(other, capacity=8) is None
+    changed = alpha.create_reservation(
+        Reservation(at=at, party=8, name="A", phone="+491710000151"),
+        capacity=8,
+        replaces=first.id,
+    )
+    assert changed and alpha.find_open_reservation("+491710000151", NOON).party == 8
+    saved = alpha.create_order(_order(phone="+491710000153"))
+    newer = alpha.change_order(saved.id, _order(phone="+491710000153", name="Neu"))
+    assert newer.name == "Neu" and alpha.change_order(saved.id, _order()) is None
+
+
+def test_app_role_cannot_create_temporary_objects(db):
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        with db.tenant_tx("alpha") as cur:
+            cur.execute("CREATE TEMPORARY TABLE audit_log (x int)")
+
+
+def test_day_list_claim(alpha):
+    assert alpha.claim_day_list(date(2026, 12, 2))
+    assert not alpha.claim_day_list(date(2026, 12, 2))
+    assert alpha.recent_reservations(NOON) is not None
+    assert alpha.recent_tickets(NOON - timedelta(days=1)) is not None

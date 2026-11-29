@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from datetime import datetime
 
 import httpx
@@ -16,6 +17,7 @@ import httpx
 from cofon.config import Menu
 from cofon.nlu import rules
 from cofon.nlu.base import ItemMention, Parse
+from cofon.secrets import require_secure_url
 
 log = logging.getLogger("cofon.nlu")
 
@@ -98,8 +100,11 @@ class LlmNlu:
             or (expect == "intent" and result.intent is None and not result.items)
             or (expect == "name" and result.name is None)
         )
-        if not needed or not result.text or result.emergency:
+        # Gesundheitsangaben und Notfälle gehen nie an einen externen Dienst.
+        if not needed or not result.text or result.emergency or result.allergy:
             return result
+        # Lange Ziffernfolgen (Telefonnummern) entfernen.
+        spoken = re.sub(r"\+?\d[\d\s/-]{4,}\d", "[Nummer]", result.text)
         try:
             response = await self.client.post(
                 self.url,
@@ -111,7 +116,7 @@ class LlmNlu:
                     "response_format": {"type": "json_object"},
                     "messages": [
                         {"role": "system", "content": _SYSTEM},
-                        {"role": "user", "content": _prompt(result.text, expect, menu)},
+                        {"role": "user", "content": _prompt(spoken, expect, menu)},
                     ],
                 },
             )
@@ -132,5 +137,5 @@ def from_env() -> rules.RuleNlu | LlmNlu:
     key = os.environ.get("COFON_LLM_API_KEY")
     model = os.environ.get("COFON_LLM_MODEL")
     if base and key and model:
-        return LlmNlu(base, key, model)
+        return LlmNlu(require_secure_url(base, "COFON_LLM_BASE_URL"), key, model)
     return rules.RuleNlu()

@@ -37,8 +37,14 @@ class Demo:
         return self._result(await self.engine.handle(self.session, text))
 
     def _result(self, reply) -> dict:
-        slips = [receipt.order(self.bundle.tenant.name, o, 32) for o in self.store.orders]
-        slips += [receipt.reservation(r, 32) for r in self.store.reservations]
+        slips = [
+            receipt.order(self.bundle.tenant.name, o, 32, cancelled=o.status != "open")
+            for o in self.store.orders
+        ]
+        slips += [
+            receipt.reservation(r, 32, cancelled=r.status != "open")
+            for r in self.store.reservations
+        ]
         slips += [
             f"ANLIEGEN ({t.kind})\n{t.name}\n{t.phone}\n{t.text}\n" for t in self.store.tickets
         ]

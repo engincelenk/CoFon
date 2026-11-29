@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import datetime, time, timedelta
 from typing import TYPE_CHECKING
 
@@ -14,12 +15,13 @@ from cofon import speech
 from cofon.config import MenuItem, State
 from cofon.models import Order, OrderLine, Reservation, Ticket, cart_total
 from cofon.nlu.base import ItemMention, Parse
-from cofon.nlu.rules import fold
+from cofon.nlu.rules import fold, parse_name
 
 if TYPE_CHECKING:
     from cofon.engine.core import DialogEngine, Session
 
 CANCEL_CUTOFF = timedelta(minutes=10)
+MAX_PREORDER_DAYS = 7
 
 
 class Block:
@@ -31,7 +33,7 @@ class Block:
 
 
 def normalize_phone(number: str) -> str:
-    plain = re.sub(r"[^\d+]", "", number)
+    plain = re.sub(r"[^\d+]", "", number.replace("(0)", ""))
     if plain.startswith("00"):
         return "+" + plain[2:]
     if plain.startswith("0"):
@@ -41,6 +43,10 @@ def normalize_phone(number: str) -> str:
 
 def is_mobile(number: str) -> bool:
     return bool(re.match(r"\+49(15|16|17)|\+43(6)|\+41(7)", number))
+
+
+def is_caller(s: Session, number: str) -> bool:
+    return bool(s.caller_phone) and normalize_phone(s.caller_phone) == number
 
 
 # ------------------------------------------------------------------ Allgemein
@@ -54,7 +60,9 @@ class Route(Block):
     async def handle(self, engine, s, st, p):
         routes: dict = st.get("routes", {})
         intent = p.intent
-        if p.items and intent in (None, "order", "info"):
+        if p.asked or p.allergen_question:
+            intent = "info"
+        elif p.items and intent in (None, "order", "info"):
             intent = "order" if intent != "info" else "info"
         if intent is None:
             if s.slots.get("routed") and (p.done or p.yes_no is False):
@@ -106,9 +114,14 @@ class Confirm(Block):
         return engine.ask(s, st.prompt, **self._values(engine, s))
 
     async def handle(self, engine, s, st, p):
-        if p.items or p.remove_items:
+        order_flow = st.get("on_no") == "items"
+        if order_flow and (
+            p.items or p.remove_items or p.replace_item or p.set_qty or p.changes_detail
+        ):
             s.pending = p
             return st.get("on_no")
+        if not order_flow and (correction := self._correct(engine, s, p)):
+            return correction
         if p.yes_no is True:
             return st.next
         if p.yes_no is False:
@@ -118,6 +131,30 @@ class Confirm(Block):
             return st.get("on_no")
         return "fail"
 
+    def _correct(self, engine, s, p) -> str | None:
+        """ "Nein, wir sind sechs" / "lieber um acht" / "auf den Namen Muster"."""
+        if "res_at" not in s.slots:
+            return None
+        name = re.search(r"namen\s+(.+)$", p.text, flags=re.IGNORECASE)
+        if name and (parsed := parse_name(name.group(1))):
+            s.slots["name"] = parsed
+            return "confirm"
+        party = p.party
+        if party is None and p.clock is None and p.yes_no is False:
+            party = p.number
+        if not (party or p.clock or p.day):
+            return None
+        if party:
+            s.slots["party"] = party
+        at = s.slots["res_at"]
+        day = p.day or at.date()
+        clock = p.clock or at.timetz().replace(tzinfo=None)
+        wanted = datetime.combine(day, clock, engine.tenant.tz)
+        if not _within_hours(engine, wanted):
+            return "date"
+        s.slots["res_day"], s.slots["res_at"] = day, wanted
+        return "availability"
+
 
 # ------------------------------------------------------------------ Bestellung
 
@@ -125,11 +162,14 @@ class Confirm(Block):
 class OrderGate(Block):
     async def enter(self, engine, s, st):
         now = engine.now()
-        live = await engine.db("live_state")
+        live = await engine.db("live_state", now)
         if live.paused_until and live.paused_until > now:
-            engine.finish_with(s, st.get("paused"))
-            return "wait"
+            engine.say(s, st.get("paused"))
+            return "flow:handover"
         s.slots.pop("pickup_floor", None)
+        existing, _ = await _bookings(engine, s)
+        if existing and "replaces_order" not in s.slots:
+            engine.say(s, st.get("existing"), pickup_time=speech.moment(existing.pickup_at, now))
         if engine.tenant.is_open(now):
             return st.next
         opening = engine.tenant.next_opening(now)
@@ -176,7 +216,14 @@ class CollectItems(Block):
     async def enter(self, engine, s, st):
         pending, s.pending = s.pending, None
         s.slots["variant_queue"] = []
-        if pending and (pending.items or pending.remove_items):
+        if pending and (
+            pending.items
+            or pending.remove_items
+            or pending.replace_item
+            or pending.set_qty
+            or pending.changes_detail
+            or pending.too_many
+        ):
             result = await self.handle(engine, s, st, pending)
             if result in ("stay", "fail", None):
                 return "wait"
@@ -188,53 +235,39 @@ class CollectItems(Block):
     async def handle(self, engine, s, st, p):
         queue: list[ItemMention] = s.slots.setdefault("variant_queue", [])
 
+        if p.too_many:
+            engine.say(s, "So große Mengen nehme ich nicht auf. Der Betrieb ruft Sie zurück.")
+            return "flow:handover"
+        if p.asked or p.allergen_question:
+            engine.say(s, _answer(engine, p) or st.get("unknown_question"))
+            return self._after(engine, s, st, "")
         if queue:
-            waiting = queue[0]
-            item = engine.menu.get(waiting.item_id)
-            chosen = next((m.variant_id for m in p.items if m.item_id == item.id), None)
-            if chosen is None:
-                said = f" {fold(p.text)} "
-                for variant in item.variants:
-                    terms = [variant.name, *variant.synonyms]
-                    if any(re.search(rf"\b{re.escape(fold(t))}\b", said) for t in terms):
-                        chosen = variant.id
-            if chosen is None:
-                if p.remove_items or p.yes_no is False:
-                    queue.pop(0)
-                    return self._after(engine, s, st, "Gut, das lasse ich weg.")
-                return "fail"
-            waiting.variant_id = chosen
-            queue.pop(0)
-            line = _line_for(item, waiting)
-            _add(s, line)
-            return self._after(engine, s, st, f"Notiert: {speech.line(line)}.")
-
+            return await self._choose_variant(engine, s, st, p, queue)
         if p.remove_items:
-            removed = [line for line in s.cart if line.item_id in p.remove_items]
-            if not removed:
-                engine.say(s, "Das steht nicht auf der Bestellung.")
-                return "fail"
-            s.cart = [line for line in s.cart if line.item_id not in p.remove_items]
-            names = " und ".join(sorted({line.name for line in removed}))
-            return self._after(engine, s, st, f"Ich habe {names} gestrichen.")
-
+            return self._remove(engine, s, st, p)
+        if p.replace_item:
+            old = [line for line in s.cart if line.item_id == p.replace_item]
+            if old and p.items:
+                s.cart = [line for line in s.cart if line.item_id != p.replace_item]
+                if len(p.items) == 1 and p.items[0].qty == 1:
+                    p.items[0].qty = old[0].qty
+            return await self._add_items(engine, s, st, p.items)
+        if p.set_qty and s.cart:
+            line = next(
+                (x for x in reversed(s.cart) if any(m.item_id == x.item_id for m in p.items)),
+                s.cart[-1],
+            )
+            line.qty = p.set_qty
+            return self._after(engine, s, st, f"Geändert: {speech.line(line)}.")
         if p.items:
-            live = await engine.db("live_state")
-            added: list[str] = []
-            for mention in p.items:
-                item = engine.menu.get(mention.item_id)
-                if item is None:
-                    continue
-                if item.id in live.sold_out:
-                    engine.say(s, st.get("sold_out"), item_name=item.name)
-                    continue
-                if item.variants and mention.variant_id is None:
-                    queue.append(mention)
-                    continue
-                line = _line_for(item, mention)
-                _add(s, line)
-                added.append(speech.line(line))
-            return self._after(engine, s, st, f"Notiert: {', '.join(added)}." if added else "")
+            changed = self._modify(engine, s, p)
+            if changed:
+                return self._after(engine, s, st, f"Geändert: {changed}.")
+            return await self._add_items(engine, s, st, p.items)
+        if p.changes_detail and s.cart:
+            changed = self._detail(engine, s.cart[-1], fold(p.text))
+            if changed:
+                return self._after(engine, s, st, f"Geändert: {changed}.")
 
         if p.done or p.yes_no is False:
             if not s.cart:
@@ -248,6 +281,117 @@ class CollectItems(Block):
         engine.say(s, st.get("unknown"), examples=examples)
         return "fail"
 
+    async def _choose_variant(self, engine, s, st, p, queue):
+        waiting = queue[0]
+        item = engine.menu.get(waiting.item_id)
+        others = [m for m in p.items if m.item_id != item.id]
+        same = [m for m in p.items if m.item_id == item.id and m.variant_id]
+        chosen = same[0].variant_id if same else None
+        if chosen is None:
+            said = f" {fold(p.text)} "
+            for variant in item.variants:
+                terms = [variant.name, *variant.synonyms]
+                if any(re.search(rf"\b{re.escape(fold(t))}\b", said) for t in terms):
+                    chosen = variant.id
+        if chosen is None:
+            if p.remove_items or p.yes_no is False:
+                queue.pop(0)
+                return self._after(engine, s, st, "Gut, das lasse ich weg.")
+            if others:
+                return await self._add_items(engine, s, st, others)
+            return "fail"
+        queue.pop(0)
+        if len(same) > 1:
+            lines = [_line_for(item, m) for m in same]
+        else:
+            waiting.variant_id = chosen
+            lines = [_line_for(item, waiting)]
+        for line in lines:
+            _add(s, line)
+        ack = f"Notiert: {speech.cart(lines)}."
+        if others:  # "groß und noch eine Cola"
+            engine.say(s, ack)
+            return await self._add_items(engine, s, st, others)
+        return self._after(engine, s, st, ack)
+
+    def _remove(self, engine, s, st, p):
+        def hit(line: OrderLine) -> bool:
+            return any(
+                line.item_id == m.item_id and m.variant_id in (None, line.variant_id)
+                for m in p.items
+            ) or (not p.items and line.item_id in p.remove_items)
+
+        removed = [line for line in s.cart if hit(line)]
+        if not removed:
+            engine.say(s, "Das steht nicht auf der Bestellung.")
+            return "fail"
+        s.cart = [line for line in s.cart if not hit(line)]
+        names = " und ".join(sorted({f"{line.name} {line.variant}".strip() for line in removed}))
+        return self._after(engine, s, st, f"Ich habe {names} gestrichen.")
+
+    def _modify(self, engine, s, p) -> str:
+        """ "Den Dürüm ohne Zwiebeln" ändert die Position, statt eine neue anzulegen."""
+        if len(p.items) != 1:
+            return ""
+        mention = p.items[0]
+        if not mention.refers or not (mention.removed or mention.extras):
+            return ""
+        line = next(
+            (
+                x
+                for x in reversed(s.cart)
+                if x.item_id == mention.item_id and mention.variant_id in (None, x.variant_id)
+            ),
+            None,
+        )
+        if line is None:
+            return ""
+        item = engine.menu.get(line.item_id)
+        names = [x.name for x in item.extras if x.id in mention.extras]
+        return self._apply(item, line, mention.removed, names)
+
+    def _detail(self, engine, line: OrderLine, said: str) -> str:
+        """ "Ohne Zwiebeln bitte" bezieht sich auf das zuletzt Genannte."""
+        item = engine.menu.get(line.item_id)
+        without = " ".join(re.findall(r"\bohne\s+((?:\w+(?:\s+und\s+)?)+)", said))
+        removed = [n for n in item.removable if fold(n).rstrip("n") in without]
+        rest = re.sub(r"\bohne\s+\w+(\s+und\s+\w+)?", " ", said)
+        extras = [
+            x.name
+            for x in item.extras
+            if any(re.search(rf"\b{re.escape(fold(t))}", rest) for t in [x.name, *x.synonyms])
+        ]
+        if not removed and not extras:
+            return ""
+        return self._apply(item, line, removed, extras)
+
+    def _apply(self, item: MenuItem, line: OrderLine, removed, extras) -> str:
+        line.removed = list(dict.fromkeys([*line.removed, *removed]))
+        for extra in item.extras:
+            if extra.name in extras and extra.name not in line.extras:
+                line.extras.append(extra.name)
+                line.unit_cents += extra.price
+        return speech.line(line)
+
+    async def _add_items(self, engine, s, st, mentions):
+        queue: list[ItemMention] = s.slots["variant_queue"]
+        live = await engine.db("live_state", engine.now())
+        added: list[OrderLine] = []
+        for mention in mentions:
+            item = engine.menu.get(mention.item_id)
+            if item is None:
+                continue
+            if item.id in live.sold_out:
+                engine.say(s, st.get("sold_out"), item_name=item.name)
+                continue
+            if item.variants and mention.variant_id is None:
+                queue.append(mention)
+                continue
+            line = _line_for(item, mention)
+            _add(s, line)
+            added.append(line)
+        return self._after(engine, s, st, f"Notiert: {speech.cart(added)}." if added else "")
+
     def _after(self, engine, s, st, ack: str) -> str:
         engine.say(s, ack)
         queue: list[ItemMention] = s.slots["variant_queue"]
@@ -258,7 +402,7 @@ class CollectItems(Block):
             template = st.get("variant") if sizes else st.get("variant_other")
             engine.ask(s, template, item_name=item.name, options=options)
         else:
-            engine.ask(s, st.get("more"))
+            engine.ask(s, st.get("more") if s.cart else st.prompt)
         return "stay"
 
 
@@ -283,7 +427,7 @@ class PickupTime(Block):
     async def _earliest(self, engine, s) -> datetime:
         rules = engine.tenant.orders
         now = engine.now()
-        live = await engine.db("live_state")
+        live = await engine.db("live_state", now)
         if live.wait_minutes is not None:
             wait = live.wait_minutes
         else:
@@ -322,6 +466,9 @@ class PickupTime(Block):
             wanted = earliest
         if wanted is None:
             return "fail"
+        if wanted.date() > now.date() + timedelta(days=MAX_PREORDER_DAYS):
+            engine.ask(s, st.get("closed"))
+            return "stay"
         if wanted < earliest - timedelta(minutes=2):
             engine.ask(s, st.get("too_early"), earliest=speech.moment(earliest, now))
             return "stay"
@@ -334,8 +481,14 @@ class PickupTime(Block):
 
 class SmsConsent(Block):
     async def enter(self, engine, s, st):
-        if not engine.tenant.notifications.guest_sms_confirmation or not is_mobile(
-            s.slots.get("phone", "")
+        if "replaces_order" in s.slots or "replaces_reservation" in s.slots:
+            return st.next  # beim Ändern gilt die frühere Antwort
+        phone = s.slots.get("phone", "")
+        # Nie an eine bloß genannte Nummer senden.
+        if (
+            not engine.tenant.notifications.guest_sms_confirmation
+            or not is_mobile(phone)
+            or not is_caller(s, phone)
         ):
             s.slots["sms_consent"] = False
             return st.next
@@ -352,8 +505,9 @@ class SubmitOrder(Block):
     async def enter(self, engine, s, st):
         now = engine.now()
         midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        replaces = s.slots.pop("replaces_order", "")
         count = await engine.db("count_orders_by_phone", s.slots["phone"], midnight)
-        if count >= engine.tenant.orders.max_orders_per_phone_per_day:
+        if not replaces and count >= engine.tenant.orders.max_orders_per_phone_per_day:
             await engine.ticket(
                 s,
                 Ticket(
@@ -364,11 +518,7 @@ class SubmitOrder(Block):
                 ),
             )
             s.outcome = "ticket_callback"
-            engine.finish_with(
-                s,
-                "Für diese Nummer liegen heute schon mehrere Bestellungen vor. "
-                "Der Betrieb ruft Sie zurück.",
-            )
+            engine.finish_with(s, engine.state_text("order_pickup", "check", "limit"))
             return "wait"
         order = Order(
             lines=list(s.cart),
@@ -380,9 +530,14 @@ class SubmitOrder(Block):
             sms_consent=s.slots.get("sms_consent", False),
             created_at=now,
         )
-        saved = await engine.db("create_order", order)
-        s.sms_count += await engine.events.order_created(saved)
-        s.outcome = "ordered"
+        if replaces:
+            saved = await engine.db("change_order", replaces, order, engine.outputs.order_changed)
+            if saved is None:
+                engine.say(s, "Die alte Bestellung ist nicht mehr offen.")
+                return "flow:handover"
+        else:
+            saved = await engine.db("create_order", order, engine.outputs.order_created)
+        s.outcome = "changed" if replaces else "ordered"
         engine.say(
             s,
             st.get("done"),
@@ -525,10 +680,13 @@ class AskParty(Block):
 
 
 class Availability(Block):
-    async def _free(self, engine, when: datetime, party: int) -> bool:
+    async def _free(self, engine, s, when: datetime, party: int) -> bool:
         rules = engine.tenant.reservations
         taken = await engine.db(
-            "reserved_guests", when, when + timedelta(minutes=rules.slot_minutes)
+            "reserved_guests",
+            when,
+            when + timedelta(minutes=rules.slot_minutes),
+            s.slots.get("replaces_reservation", ""),
         )
         return taken + party <= rules.max_guests_per_slot
 
@@ -537,11 +695,11 @@ class Availability(Block):
         if party >= engine.tenant.reservations.group_threshold:
             engine.say(s, st.get("group"))
             return f"flow:{st.get('group_flow')}"
-        if await self._free(engine, when, party):
+        if await self._free(engine, s, when, party):
             return st.next
         for offset in (30, -30, 60, -60, 90, -90, 120, -120, 150, 180):
             other = when + timedelta(minutes=offset)
-            if _within_hours(engine, other) and await self._free(engine, other, party):
+            if _within_hours(engine, other) and await self._free(engine, s, other, party):
                 s.slots["alternative"] = other
                 offer = st.get("alternative").format(alternative_time=speech.clock(other))
                 return engine.ask(s, st.get("full"), alternative=offer)
@@ -566,73 +724,170 @@ class Availability(Block):
 
 class SubmitReservation(Block):
     async def enter(self, engine, s, st):
+        replaces = s.slots.get("replaces_reservation", "")
         reservation = Reservation(
             at=s.slots["res_at"],
             party=s.slots["party"],
             name=s.slots["name"],
             phone=s.slots["phone"],
             note=s.allergy_note,
+            sms_consent=s.slots.get("sms_consent", False),
         )
-        saved = await engine.db("create_reservation", reservation)
-        s.sms_count += await engine.events.reservation_created(saved)
-        s.outcome = "reserved"
+        planner = (
+            engine.outputs.reservation_changed if replaces else engine.outputs.reservation_created
+        )
+        saved = await engine.db(
+            "create_reservation",
+            reservation,
+            planner,
+            engine.tenant.reservations.max_guests_per_slot,
+            replaces,
+        )
+        if saved is None:
+            # Inzwischen vergeben (zweiter Anruf zur gleichen Zeit).
+            engine.say(s, st.get("taken"))
+            s.slots.pop("res_at", None)
+            return st.get("back")
+        s.slots.pop("replaces_reservation", None)
+        s.outcome = "changed" if replaces else "reserved"
         engine.say(s, st.get("done"))
         return st.next
 
 
-# ------------------------------------------------------------------ Storno
+# ------------------------------------------------------------------ Storno, Ändern, Status
+
+
+async def _bookings(engine, s) -> tuple:
+    """Nur die Nummer, von der angerufen wird, zeigt eigene Buchungen."""
+    if not s.caller_phone:
+        return None, None
+    phone, now = normalize_phone(s.caller_phone), engine.now()
+    return (
+        await engine.db("find_open_order", phone, now),
+        await engine.db("find_open_reservation", phone, now),
+    )
 
 
 class FindBooking(Block):
     async def enter(self, engine, s, st):
+        pending, s.pending = s.pending, None
+        said = fold(pending.text) if pending else ""
+        order, reservation = await _bookings(engine, s)
+        if "reservier" in said or "tisch" in said:
+            order = None if reservation else order
+        elif "bestell" in said:
+            reservation = None if order else reservation
+        if not order and not reservation:
+            engine.say(s, st.get("not_found"))
+            return st.get("fallback")
+        s.slots["found"] = (order, reservation)
+        if order and reservation:
+            s.slots["booking"] = None
+            return engine.ask(s, st.get("which"))
+        return self._offer(
+            engine, s, st, ("order", order) if order else ("reservation", reservation)
+        )
+
+    def _offer(self, engine, s, st, booking):
+        kind, value = booking
         now = engine.now()
-        order = await engine.db("find_open_order", s.slots["phone"], now)
-        if order:
-            s.slots["booking"] = ("order", order)
-            text = f"eine Bestellung für {speech.moment(order.pickup_at, now)}"
+        if kind == "order":
+            text = f"eine Bestellung für {speech.moment(value.pickup_at, now)}"
         else:
-            res = await engine.db("find_open_reservation", s.slots["phone"], now)
-            if not res:
-                engine.say(s, st.get("not_found"))
-                return st.get("fallback")
-            s.slots["booking"] = ("reservation", res)
-            text = f"eine Reservierung {speech.moment(res.at, now)} für {res.party} Personen"
-        engine.ask(s, st.get("found"), booking=text)
-        return "wait"
+            text = f"eine Reservierung {speech.moment(value.at, now)} für {value.party} Personen"
+        s.slots["booking"] = booking
+        return engine.ask(s, st.get("found"), booking=text)
 
     async def handle(self, engine, s, st, p):
+        if s.slots.get("booking") is None:
+            said = fold(p.text)
+            order, reservation = s.slots["found"]
+            if "reservier" in said or "tisch" in said:
+                self._offer(engine, s, st, ("reservation", reservation))
+                return "stay"
+            if "bestell" in said or "essen" in said:
+                self._offer(engine, s, st, ("order", order))
+                return "stay"
+            return "fail"
         if p.yes_no is None:
             return "fail"
-        s.slots["cancel_confirmed"] = p.yes_no
+        s.slots["confirmed"] = p.yes_no
         return st.next
+
+
+async def _too_late(engine, s, order) -> bool:
+    if order.pickup_at - engine.now() >= CANCEL_CUTOFF:
+        return False
+    await engine.ticket(
+        s,
+        Ticket(
+            kind="callback",
+            text=f"Später Storno- oder Änderungswunsch, Bestellnummer {order.number}",
+            name=order.name,
+            phone=order.phone,
+        ),
+    )
+    s.outcome = "ticket_callback"
+    engine.say(s, "Die Bestellung ist schon in Arbeit. Der Betrieb ruft Sie zurück.")
+    return True
 
 
 class CancelBooking(Block):
     async def enter(self, engine, s, st):
         kind, booking = s.slots["booking"]
-        if not s.slots["cancel_confirmed"]:
+        if not s.slots["confirmed"]:
             engine.say(s, st.get("kept"))
             return st.next
-        if kind == "order" and booking.pickup_at - engine.now() < CANCEL_CUTOFF:
-            await engine.ticket(
-                s,
-                Ticket(
-                    kind="callback",
-                    text=f"Später Stornowunsch, Bestellnummer {booking.number}",
-                    name=booking.name,
-                    phone=booking.phone,
-                ),
-            )
-            s.outcome = "ticket_callback"
-            engine.say(s, "Die Bestellung ist schon in Arbeit. Der Betrieb ruft Sie zurück.")
-            return st.next
         if kind == "order":
-            if await engine.db("cancel_order", booking.id):
-                s.sms_count += await engine.events.order_cancelled(booking)
-        elif await engine.db("cancel_reservation", booking.id):
-            s.sms_count += await engine.events.reservation_cancelled(booking)
+            if await _too_late(engine, s, booking):
+                return st.next
+            await engine.db("cancel_order", booking.id, engine.outputs.order_cancelled)
+        else:
+            await engine.db("cancel_reservation", booking.id, engine.outputs.reservation_cancelled)
         s.outcome = "cancelled"
         engine.say(s, st.get("done"))
+        return st.next
+
+
+class ChangeBooking(Block):
+    """Übernimmt die alte Buchung und führt zurück in den passenden Ablauf."""
+
+    async def enter(self, engine, s, st):
+        kind, booking = s.slots["booking"]
+        if not s.slots["confirmed"]:
+            engine.say(s, st.get("kept"))
+            return st.next
+        s.slots["name"], s.slots["phone"] = booking.name, booking.phone
+        s.slots["sms_consent"] = booking.sms_consent
+        s.allergy_note = s.allergy_note or booking.note
+        if kind == "order":
+            if await _too_late(engine, s, booking):
+                return st.next
+            s.cart = [replace(line) for line in booking.lines]
+            s.slots["replaces_order"] = booking.id
+            s.slots["changing"] = True
+            s.flow_id = "order_pickup"
+            return "items"
+        s.slots["replaces_reservation"] = booking.id
+        s.slots["party"] = booking.party
+        s.flow_id = "reservation"
+        return "date"
+
+
+class OrderStatus(Block):
+    async def enter(self, engine, s, st):
+        s.pending = None
+        order, _ = await _bookings(engine, s)
+        if not order:
+            engine.say(s, st.get("not_found"))
+            return st.get("fallback")
+        engine.say(
+            s,
+            st.get("found"),
+            order_number=order.number,
+            pickup_time=speech.moment(order.pickup_at, engine.now()),
+        )
+        s.outcome = "info" if s.outcome == "abandoned" else s.outcome
         return st.next
 
 
@@ -647,21 +902,33 @@ def _find_faq(engine, text: str) -> str | None:
     return None
 
 
+ALLERGEN_ANSWER = (
+    "Zu Allergenen gebe ich keine Auskunft. Bitte fragen Sie das Team oder bei der Abholung."
+)
+
+
+def _hours(engine, day) -> str:
+    spans = engine.tenant.spans_on(day)
+    label = speech.day(day, engine.now().date())
+    if not spans:
+        return f"{label.capitalize()} haben wir geschlossen."
+    times = " und ".join(f"von {a:%H:%M} bis {b:%H:%M} Uhr".replace(":00", "") for a, b in spans)
+    return f"{label.capitalize()} haben wir {times} geöffnet."
+
+
 def _answer(engine, p: Parse) -> str | None:
     said = fold(p.text)
     now = engine.now()
-    if re.search(r"oeffnungszeit|geoeffnet|\boffen\b|wann habt|wann haben|bis wann", said):
-        day = p.day or now.date()
-        spans = engine.tenant.spans_on(day)
-        label = speech.day(day, now.date())
-        if not spans:
-            return f"{label.capitalize()} haben wir geschlossen."
-        times = " und ".join(
-            f"von {a:%H:%M} bis {b:%H:%M} Uhr".replace(":00", "") for a, b in spans
-        )
-        return f"{label.capitalize()} haben wir {times} geöffnet."
-    asked = p.items or []
-    if asked and re.search(r"kostet|kosten|preis|wie teuer", said):
+    if p.allergen_question:
+        return ALLERGEN_ANSWER
+    if re.search(
+        r"oeffnungszeit|geoeffnet|\boffen\b|wann habt|wann haben|bis wann"
+        r"|noch auf\b|habt ihr auf\b",
+        said,
+    ) or (p.day and re.search(r"\bauf\b|\boffen\b|^und\b", said)):
+        return _hours(engine, p.day or now.date())
+    asked = p.asked or p.items
+    if asked and re.search(r"kostet|kosten|preis|wie teuer|was macht", said):
         parts = []
         for mention in asked:
             item = engine.menu.get(mention.item_id)
@@ -671,6 +938,14 @@ def _answer(engine, p: Parse) -> str | None:
             else:
                 parts.append(f"{item.name}: {speech.money(item.price)}")
         return ". ".join(parts) + "."
+    if re.search(r"wartezeit|wie lange (dauert|muss)", said):
+        return f"Im Moment rechnen wir mit etwa {engine.tenant.orders.base_wait_minutes} Minuten."
+    if re.search(r"was habt ihr|was gibt es|auf der karte|speisekarte", said):
+        names = ", ".join(i.name for i in engine.menu.items)
+        return f"Auf der Karte stehen: {names}."
+    if p.asked:
+        names = " und ".join(engine.menu.get(m.item_id).name for m in p.asked)
+        return f"Ja, {names} haben wir."
     return _find_faq(engine, p.text)
 
 
@@ -725,6 +1000,8 @@ class SubmitTicket(Block):
                 parts.append(f"Termin: {at:%d.%m.%Y %H:%M}")
         if s.allergy_note:
             parts.append(f"Allergiehinweis: {s.allergy_note}")
+        if s.cart:  # beim Abbruch oder Rückruf geht nichts verloren
+            parts.append(f"Angefangene Bestellung: {speech.cart(s.cart)}")
         await engine.ticket(
             s,
             Ticket(
@@ -773,6 +1050,8 @@ BLOCKS: dict[str, Block] = {
     "submit_reservation": SubmitReservation(),
     "find_booking": FindBooking(),
     "cancel_booking": CancelBooking(),
+    "change_booking": ChangeBooking(),
+    "order_status": OrderStatus(),
     "faq": FaqBlock(),
     "free_text": FreeText(),
     "submit_ticket": SubmitTicket(),

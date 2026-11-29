@@ -18,6 +18,7 @@ log = logging.getLogger("cofon.printer")
 router = APIRouter()
 _basic = HTTPBasic(auto_error=False)
 MEDIA_TYPE = "text/plain"
+MIN_TOKEN = 24
 
 
 def printer_store(
@@ -34,6 +35,7 @@ def printer_store(
     valid = (
         credentials is not None
         and token
+        and len(token) >= MIN_TOKEN
         and secrets.compare_digest(credentials.username.encode(), tenant_id.encode())
         and secrets.compare_digest(credentials.password.encode(), token.encode())
     )
@@ -81,10 +83,11 @@ def fetch(token: str | None = None, type: str = MEDIA_TYPE, store=Depends(printe
 
 @router.delete("/cloudprnt/{tenant_id}")
 def confirm(code: str = "", token: str | None = None, store=Depends(printer_store)):
-    job = _job_id(token) if token else store.next_print_job()
+    if not token:  # sonst könnte der falsche Bon als gedruckt gelten
+        return Response(status_code=200)
+    job = _job_id(token)
     if code.upper().startswith(("2", "OK")):
-        if job:
-            store.mark_printed(job)
+        store.mark_printed(job)
     else:
         # Auftrag bleibt offen; der Wächter schickt ihn sonst per SMS/E-Mail.
         log.warning("print_failed", extra={"status": code[:40], "job_id": job})

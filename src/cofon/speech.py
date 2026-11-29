@@ -52,8 +52,8 @@ def day(value: date, today: date) -> str:
 
 
 def moment(when: datetime, now: datetime) -> str:
-    prefix = day(when.date(), now.date())
-    return clock(when) if prefix == "heute" else f"{prefix} {clock(when)}"
+    # Mit Tag, damit "für heute um 13 Uhr" statt "für um 13 Uhr" gesprochen wird.
+    return f"{day(when.date(), now.date())} {clock(when)}"
 
 
 def phone(number: str) -> str:

@@ -24,9 +24,12 @@ services:
       - hba_file=/etc/cofon/pg_hba.conf
     ports: ["${COFON_DB_BIND:-127.0.0.1}:5432:5432"]
     volumes:
-      - ${COFON_DB_DATA:-pgdata}:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql/data
       - ./deploy/certs:/certs:ro
       - ./deploy/postgres/pg_hba.conf:/etc/cofon/pg_hba.conf:ro
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "cofon_owner", "-d", "cofon"]
       interval: 10s

@@ -79,7 +79,12 @@ function show(proxy) {
       speechSynthesis.cancel();
       const spoken = new SpeechSynthesisUtterance(result.text);
       spoken.lang = "de-DE";
-      speechSynthesis.speak(spoken);
+      // Nur Stimmen auf dem Gerät, damit kein Text an einen Dienst geht.
+      const local = speechSynthesis.getVoices().find((v) => v.localService && v.lang.startsWith("de"));
+      if (local) {
+        spoken.voice = local;
+        speechSynthesis.speak(spoken);
+      }
     }
   }
   $("slips-box").hidden = result.slips.length === 0;

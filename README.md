@@ -19,6 +19,20 @@ uv pip install --python .venv -e ".[dev]"
 
 Beispiel im Chat: „zwei große Döner und eine Cola“, „das war's“, „ja“, „so schnell wie möglich“.
 
+## Admin-Oberfläche lokal ansehen
+
+```powershell
+.venv\Scripts\python scripts\admin_demo.py
+```
+
+Adresse, Passwort und Code stehen danach im Fenster. Nur erfundene Daten, nur auf diesem Rechner.
+
+## Aufbau
+
+- `packages/gastro/flows/` Abläufe des Branchenpakets
+- `tenants/<kunde>/` Konfiguration je Betrieb
+- `src/cofon/` Kern
+
 ## Neuen Betrieb anlegen
 
 1. Ordner `tenants/demo-imbiss` kopieren und `id` anpassen.

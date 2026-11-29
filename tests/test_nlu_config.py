@@ -52,7 +52,7 @@ def test_example_config_is_valid():
 def test_config_typo_is_reported(tmp_path: Path):
     import shutil
 
-    shutil.copytree(ROOT / "flows", tmp_path / "flows")
+    shutil.copytree(ROOT / "packages", tmp_path / "packages")
     shutil.copytree(ROOT / "tenants", tmp_path / "tenants")
     path = tmp_path / "tenants" / "demo-imbiss" / "tenant.yaml"
     path.write_text(path.read_text("utf-8") + "\nretention_day: 5\n", "utf-8")

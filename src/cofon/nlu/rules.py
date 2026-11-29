@@ -100,6 +100,22 @@ INTENTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     ("cancel", (r"stornier", r"\babsagen\b", r"abbestell", r"\bsage .* ab\b")),
     (
+        "change",
+        (
+            r"(bestellung|reservierung|buchung|termin)\b.{0,30}(aender|verschieb|umbuch)",
+            r"(aender|verschieb)\w*\b.{0,30}(bestellung|reservierung|buchung|termin)",
+            r"\bumbuchen\b",
+        ),
+    ),
+    (
+        "status",
+        (
+            r"\b(ist|sind) (sie|die bestellung|meine bestellung|mein essen).{0,20}fertig",
+            r"wie lange dauert (meine|die) bestellung",
+            r"wo bleibt (meine|die) bestellung",
+        ),
+    ),
+    (
         "complaint",
         (
             r"beschwer",
@@ -135,6 +151,11 @@ INTENTS: tuple[tuple[str, tuple[str, ...]], ...] = (
             r"allergen",
             r"halal",
             r"liefer",
+            r"noch auf\b",
+            r"habt ihr auf\b",
+            r"wartezeit",
+            r"was habt ihr",
+            r"auf der karte",
             r"bezahlen",
             r"kartenzahlung",
             r"anfahrt",
@@ -146,14 +167,38 @@ INTENTS: tuple[tuple[str, tuple[str, ...]], ...] = (
 _EMERGENCY = (
     r"\bnotfall\b",
     r"\bfeuer\b",
-    r"\bbrennt\b",
+    r"\b(es|hier) brennt\b",
+    r"brennt (die|der|das) (kueche|haus|laden|wohnung)",
     r"bewusstlos",
+    r"ohnmaechtig",
     r"keine luft",
+    r"atmet (nicht|kaum)",
+    r"\berstickt",
+    r"herzinfarkt",
     r"krankenwagen",
     r"notarzt",
     r"allergisch(er|en)? schock",
 )
-_ALLERGY = (r"allerg", r"unvertraeg", r"zoeliakie", r"intoleran")
+_ALLERGY = (
+    r"allerg",
+    r"unvertraeg",
+    r"zoeliakie",
+    r"intoleran",
+    r"\bvertra(g|eg)\w*\b.{0,30}\b(keine?n?|nicht)\b",
+    r"\b(keine?n?|nicht)\b.{0,30}\bvertra(g|eg)",
+    r"\bdarf\b.{0,25}\bkeine?n?\b.{0,30}\bessen\b",
+)
+_ALLERGEN_WORDS = r"gluten|milch|laktose|nuss|nuesse|erdnuss|sesam|\bei(er)?\b|soja|allergen"
+_QUESTION = (
+    r"\bwas kostet\b",
+    r"\bwie teuer\b",
+    r"\bwie ?viel kostet\b",
+    r"\bwas macht\b",
+    r"^(ist|sind) (im|in der|in dem|in den|da)\b",
+    r"\benthaelt\b",
+    r"^(habt ihr|haben sie|gibt es)\b",
+)
+_ORDER_WORDS = r"\b(ich (haette|nehme|moechte|will|bekomme|wuerde)|dazu|bestellen)\b"
 _DONE = (
     r"das war'?s",
     r"das waere (es|alles)",
@@ -263,6 +308,9 @@ def match_items(folded: str, menu: Menu) -> list[ItemMention]:
         rest = folded[end:seg_end]
 
         mention = ItemMention(item_id=item.id)
+        mention.refers = bool(
+            re.search(r"\b(den|die|das|dem|beim)\s+(\w+\s+)?$", before or folded[:start])
+        )
         for token in reversed(_tokens(before)):
             value = _value(token)
             if value is not None:
@@ -287,9 +335,39 @@ def match_items(folded: str, menu: Menu) -> list[ItemMention]:
         for extra in item.extras:
             if _has(extra_scope, *(_term_regex(t) for t in [extra.name, *extra.synonyms])):
                 mention.extras.append(extra.id)
-        if mention.qty > 0:
-            mentions.append(mention)
+        if mention.qty <= 0:
+            continue
+        previous_end = filtered[index - 1][1] if index else 0
+        split = _split_variants(folded[previous_end:start], item)
+        if split:
+            for variant_id, qty in split:
+                mentions.append(
+                    ItemMention(
+                        item.id, qty, variant_id, list(mention.extras), list(mention.removed)
+                    )
+                )
+            continue
+        if len(filtered) == 1:
+            split = _split_variants(rest, item)
+            if split:
+                mentions += [ItemMention(item.id, qty, vid) for vid, qty in split]
+                continue
+        mentions.append(mention)
     return mentions
+
+
+def _split_variants(text: str, item: MenuItem) -> list[tuple[str, int]]:
+    """ "einen kleinen und einen großen" / "einmal klein einmal groß" -> zwei Positionen."""
+    if len(item.variants) < 2:
+        return []
+    words = {
+        fold(word): variant.id
+        for variant in item.variants
+        for word in [variant.name, *variant.synonyms]
+    }
+    pattern = rf"\b(?:([a-z]+|\d+)\s+)?({'|'.join(map(re.escape, words))})\b"
+    found = [(words[m.group(2)], _value(m.group(1) or "") or 1) for m in re.finditer(pattern, text)]
+    return found if len({variant for variant, _ in found}) > 1 else []
 
 
 # ---------------------------------------------------------------- Zeit, Datum, Zahlen
@@ -301,9 +379,12 @@ def _afternoon(hour: int) -> int:
 
 
 def parse_clock(folded: str) -> time | None:
-    match = re.search(r"\b([01]?\d|2[0-3])\s*(?::|\.|uhr)\s*([0-5]\d)\b(?!\s*\.)", folded)
+    match = re.search(r"\b([01]?\d|2[0-3])\s*(:|\.|uhr)\s*([0-5]\d)\b(?!\s*\.)", folded)
     if match:
-        return time(int(match.group(1)), int(match.group(2)))
+        hour = int(match.group(1))
+        if match.group(2) == "uhr":
+            hour = _afternoon(hour)
+        return time(hour, int(match.group(3)))
     tokens = _tokens(folded)
     for i, token in enumerate(tokens):
         nxt = _value(tokens[i + 1]) if i + 1 < len(tokens) else None
@@ -352,6 +433,8 @@ def parse_day(folded: str, today: date) -> date | None:
         return today + timedelta(days=1)
     for index, name in enumerate(WEEKDAY_NAMES):
         if re.search(rf"\b{fold(name)}s?\b", folded):
+            if re.search(r"naechste[nr]? woche", folded):
+                return today + timedelta(days=7 - today.weekday() + index)
             return today + timedelta(days=(index - today.weekday()) % 7)
     day_number = month = None
     numeric = re.search(r"\b(\d{1,2})\.\s?(\d{1,2})\.", folded)
@@ -385,13 +468,17 @@ def parse_number(folded: str) -> int | None:
 
 
 def parse_party(folded: str) -> int | None:
-    match = re.search(r"\b([a-z]+|\d+)\s+(?:personen|person|leute|leuten|erwachsene)\b", folded)
-    if match:
-        return _value(match.group(1))
+    groups = re.findall(
+        r"\b([a-z]+|\d+)\s+(?:personen|person|leute|leuten|erwachsene|kinder|kind)\b", folded
+    )
+    values = [v for v in (_value(g) for g in groups) if v is not None]
+    if values:
+        return sum(values)
     for word, value in (("zweit", 2), ("dritt", 3), ("viert", 4), ("fuenft", 5), ("sechst", 6)):
         if re.search(rf"\bzu {word}\b", folded):
             return value
-    return None
+    match = re.search(r"\bwir sind (?:doch |jetzt |nur )?([a-z]+|\d+)\b", folded)
+    return _value(match.group(1)) if match else None
 
 
 def parse_phone(folded: str) -> str | None:
@@ -406,6 +493,10 @@ def parse_phone(folded: str) -> str | None:
     return digits if 6 <= len(digits.lstrip("+")) <= 15 else None
 
 
+_NOT_NAMES = frozenset(
+    "ja nein nee wie was wer wo wann warum okay ok auf abbrechen moment hallo ich keine keinen "
+    "tschuess danke bitte egal".split()
+)
 _NAME_PREFIX = re.compile(
     r"^\s*(?:(?:ja|also|äh|ähm|gern|gerne)[,\s]+)*"
     r"(?:(?:mein name ist|ich hei(?:ß|ss)e|auf den namen|der name ist|das ist|ich bin(?: der| die)?"
@@ -420,9 +511,14 @@ def parse_name(text: str) -> str | None:
     words = [w for w in rest.split() if re.fullmatch(r"[^\W\d_][^\W\d_'’-]*\.?", w)]
     if not words or len(words) != len(rest.split()) or len(words) > 4:
         return None
-    if fold(words[0]) in ("ja", "nein", "nee", "wie", "was", "okay"):
+    if fold(words[0]) in _NOT_NAMES:
+        return None
+    if re.search(r"wiederhoeren|tschuess|abbrechen|brauch|\bnicht\b|bestell", fold(rest)):
         return None
     return " ".join(w[:1].upper() + w[1:] for w in words)[:60]
+
+
+MAX_QTY = 50
 
 
 def parse(text: str, expect: str, menu: Menu, now: datetime) -> Parse:
@@ -433,11 +529,37 @@ def parse(text: str, expect: str, menu: Menu, now: datetime) -> Parse:
     result.intent = intent(folded)
     result.yes_no = yes_no(folded)
     result.done = _has(folded, *_DONE)
-    items = match_items(folded, menu)
-    if _has(folded, *_REMOVE) and items:
+    # "Cola 0,33" ist eine Größe, keine Menge.
+    cleaned = re.sub(r"\b\d+[.,]\d+\s*(l|liter)?\b", " ", folded)
+    items = match_items(cleaned, menu)
+    result.too_many = any(m.qty > MAX_QTY for m in items)
+    items = [m for m in items if m.qty <= MAX_QTY]
+    replaced = re.search(r"\bstatt\s+(?:der |dem |den |die |das |einer |einem )?(.*)", cleaned)
+    if replaced:
+        old = match_items(replaced.group(1), menu)
+        if old:
+            result.replace_item = old[0].item_id
+            items = [m for m in items if m.item_id != result.replace_item]
+    result.allergen_question = bool(
+        re.search(_ALLERGEN_WORDS, folded)
+        and (_has(folded, *_QUESTION) or text.strip().endswith("?"))
+    )
+    question = (_has(folded, *_QUESTION) or result.allergen_question) and not re.search(
+        _ORDER_WORDS, folded
+    )
+    only = re.search(r"\b(?:nur|doch nur)\s+(einen?|eins|[a-z]+|\d+)\b", folded)
+    if only and _value(only.group(1)) is not None and "nur noch" not in folded:
+        result.set_qty = _value(only.group(1))
+    if question:
+        result.asked = items
+        if items or result.allergen_question:
+            result.intent = "info"
+    elif _has(folded, *_REMOVE) and items:
         result.remove_items = [m.item_id for m in items]
+        result.items = items  # Varianten zum gezielten Streichen
     else:
         result.items = items
+    result.changes_detail = not items and bool(re.search(r"\b(ohne|mit|extra)\b", folded))
     result.clock = parse_clock(folded)
     result.in_minutes = parse_in_minutes(folded)
     result.asap = _has(

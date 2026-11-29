@@ -1,0 +1,22 @@
+id: cancel
+title: Bestellung oder Reservierung stornieren
+start: find
+states:
+  find:
+    block: find_booking
+    found: "Ich habe {booking} gefunden. Soll ich das stornieren?"
+    which: "Geht es um die Bestellung oder um die Reservierung?"
+    not_found: "Unter Ihrer Anrufnummer finde ich nichts Offenes. Ich lasse Sie zurückrufen."
+    next: cancel
+    fallback: callback
+  cancel:
+    block: cancel_booking
+    done: "Alles klar, das ist storniert."
+    kept: "Gut, dann bleibt alles wie es ist."
+    next: end
+  callback:
+    block: goto
+    next: "flow:handover"
+  end:
+    block: end
+    prompt: "Auf Wiederhören!"

@@ -14,10 +14,11 @@ COPY src ./src
 RUN pip install ".[voice]"
 
 # Stimme beim Bauen laden, damit im Betrieb nichts nachgeladen wird.
-ARG TTS_VOICE=de_DE-thorsten-medium
-RUN python -m piper.download_voices "$TTS_VOICE" --download-dir /models
+# Weitere Stimmen hier ergänzen; zur Laufzeit ist der Container schreibgeschützt.
+ARG TTS_VOICES="de_DE-thorsten-medium"
+RUN python -m piper.download_voices $TTS_VOICES --download-dir /models
 
-COPY flows ./flows
+COPY packages ./packages
 COPY tenants ./tenants
 
 RUN useradd --system --uid 10001 cofon

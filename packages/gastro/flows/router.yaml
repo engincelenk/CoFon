@@ -10,6 +10,8 @@ states:
       order: order_pickup
       reservation: reservation
       cancel: cancel
+      change: change
+      status: status
       info: info
       group: group_request
       complaint: complaint

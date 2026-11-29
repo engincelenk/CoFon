@@ -7,7 +7,8 @@ states:
     next: items
     closed_preorder: "Wir haben gerade geschlossen. Ich kann eine Vorbestellung für {next_opening} aufnehmen."
     closed: "Wir haben gerade geschlossen und nehmen keine Bestellungen an. Wir öffnen wieder {next_opening}."
-    paused: "Im Moment können wir leider keine neuen Bestellungen annehmen. Bitte versuchen Sie es in etwas Zeit noch einmal."
+    paused: "Im Moment können wir leider keine neuen Bestellungen annehmen."
+    existing: "Sie haben schon eine Bestellung für {pickup_time}. Zum Ändern sagen Sie bitte: Bestellung ändern."
     limit: "Für diese Nummer liegen heute schon mehrere Bestellungen vor. Ich lasse Sie zurückrufen."
   items:
     block: collect_items
@@ -19,6 +20,7 @@ states:
     sold_out: "{item_name} ist heute leider ausverkauft."
     unknown: "Das habe ich auf der Karte nicht gefunden. Wir haben zum Beispiel {examples}."
     empty: "Es ist noch nichts auf der Bestellung."
+    unknown_question: "Das weiß ich leider nicht."
     next: confirm
   confirm:
     block: confirm

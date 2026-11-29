@@ -1,0 +1,12 @@
+# Zusätzlich auf dem DB-Server mit LUKS:
+#   docker compose -f compose.db.yaml -f compose.db-encrypted.yaml up -d
+# Ist das verschlüsselte Volume nicht eingehängt, startet die Datenbank NICHT,
+# statt unbemerkt eine leere, unverschlüsselte anzulegen.
+services:
+  db:
+    volumes:
+      - type: bind
+        source: /mnt/cofon-db/pgdata
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: false

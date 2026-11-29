@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
 
 @dataclass
@@ -63,6 +64,7 @@ class Reservation:
     note: str = ""
     id: str = ""
     status: str = "open"
+    sms_consent: bool = False
 
 
 @dataclass
@@ -79,6 +81,7 @@ class LiveState:
     sold_out: set[str] = field(default_factory=set)
     wait_minutes: int | None = None
     paused_until: datetime | None = None
+    expires_at: datetime | None = None  # Wartezeit und Ausverkauft enden dann
 
 
 @dataclass
@@ -92,45 +95,77 @@ class CallRecord:
     cost_cents: float = 0.0
 
 
-class Store(Protocol):
-    """Alle Methoden sind auf genau einen Mandanten beschränkt."""
+@dataclass
+class Message:
+    """Ein Ausgabeauftrag. Er wird zusammen mit dem Ergebnis gespeichert und dann zugestellt."""
 
-    def live_state(self) -> LiveState: ...
+    kind: Literal["print", "sms", "email", "webhook"]
+    text: str
+    to: str = ""
+    subject: str = ""
+
+
+Planner = Callable[..., "list[Message]"]
+
+
+class Store(Protocol):
+    """Alle Methoden sind auf genau einen Mandanten beschränkt.
+
+    ``messages`` wird mit dem gespeicherten Objekt aufgerufen; Ergebnis und Ausgabeaufträge
+    werden gemeinsam gespeichert oder gar nicht.
+    """
+
+    def live_state(self, now: datetime | None = None) -> LiveState: ...
     def count_open_orders(self, now: datetime) -> int: ...
     def count_orders_by_phone(self, phone: str, since: datetime) -> int: ...
-    def create_order(self, order: Order) -> Order: ...
+    def create_order(self, order: Order, messages: Planner | None = None) -> Order: ...
+    def change_order(
+        self, order_id: str, order: Order, messages: Planner | None = None
+    ) -> Order | None: ...
     def find_open_order(self, phone: str, now: datetime) -> Order | None: ...
-    def cancel_order(self, order_id: str) -> bool: ...
-    def reserved_guests(self, start: datetime, end: datetime) -> int: ...
-    def create_reservation(self, reservation: Reservation) -> Reservation: ...
+    def cancel_order(self, order_id: str, messages: Planner | None = None) -> bool: ...
+    def reserved_guests(self, start: datetime, end: datetime, without: str = "") -> int: ...
+    def create_reservation(
+        self,
+        reservation: Reservation,
+        messages: Planner | None = None,
+        capacity: int | None = None,
+        replaces: str = "",
+    ) -> Reservation | None: ...
     def find_open_reservation(self, phone: str, now: datetime) -> Reservation | None: ...
-    def cancel_reservation(self, reservation_id: str) -> bool: ...
-    def create_ticket(self, ticket: Ticket) -> Ticket: ...
+    def cancel_reservation(self, reservation_id: str, messages: Planner | None = None) -> bool: ...
+    def create_ticket(self, ticket: Ticket, messages: Planner | None = None) -> Ticket: ...
     def record_call(self, record: CallRecord) -> None: ...
 
 
-class Events(Protocol):
-    """Wird nach dem Speichern aufgerufen (Bon, SMS, E-Mail). Gibt die Zahl der SMS zurück."""
+class Outputs(Protocol):
+    """Plant, was nach einem Ergebnis verschickt oder gedruckt wird. Sendet selbst nichts."""
 
-    async def order_created(self, order: Order) -> int: ...
-    async def order_cancelled(self, order: Order) -> int: ...
-    async def reservation_created(self, reservation: Reservation) -> int: ...
-    async def reservation_cancelled(self, reservation: Reservation) -> int: ...
-    async def ticket_created(self, ticket: Ticket) -> int: ...
+    def order_created(self, order: Order) -> list[Message]: ...
+    def order_changed(self, order: Order) -> list[Message]: ...
+    def order_cancelled(self, order: Order) -> list[Message]: ...
+    def reservation_created(self, reservation: Reservation) -> list[Message]: ...
+    def reservation_changed(self, reservation: Reservation) -> list[Message]: ...
+    def reservation_cancelled(self, reservation: Reservation) -> list[Message]: ...
+    def ticket_created(self, ticket: Ticket) -> list[Message]: ...
 
 
-class NoEvents:
-    async def order_created(self, order: Order) -> int:
-        return 0
+class NoOutputs:
+    def order_created(self, order: Order) -> list[Message]:
+        return []
 
-    async def order_cancelled(self, order: Order) -> int:
-        return 0
+    order_changed = order_cancelled = order_created
 
-    async def reservation_created(self, reservation: Reservation) -> int:
-        return 0
+    def reservation_created(self, reservation: Reservation) -> list[Message]:
+        return []
 
-    async def reservation_cancelled(self, reservation: Reservation) -> int:
-        return 0
+    reservation_changed = reservation_cancelled = reservation_created
 
-    async def ticket_created(self, ticket: Ticket) -> int:
-        return 0
+    def ticket_created(self, ticket: Ticket) -> list[Message]:
+        return []
+
+
+def sms_segments(text: str) -> int:
+    """Abrechnungseinheiten einer SMS (GSM 160/153 Zeichen, sonst 70/67)."""
+    single, part = (160, 153) if all(ord(c) < 128 or c in "äöüÄÖÜß€" for c in text) else (70, 67)
+    return 1 if len(text) <= single else -(-len(text) // part)

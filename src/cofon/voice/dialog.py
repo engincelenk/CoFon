@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable
 
 from pipecat.frames.frames import (
@@ -26,6 +27,9 @@ log = logging.getLogger("cofon.voice")
 
 SILENCE_SECONDS = 8.0
 MAX_CALL_SECONDS = 600.0
+# Nach dem Sprechen braucht die Erkennung Zeit; erst danach zählt Stille.
+TRANSCRIBE_GRACE_SECONDS = 8.0
+TIME_UP_TEXT = "Ich muss das Gespräch jetzt beenden. Der Betrieb ruft Sie zurück."
 
 
 def caller_number(sip_from: str | None) -> str | None:
@@ -66,28 +70,39 @@ class DialogProcessor(FrameProcessor):
         self._protected = False
         self._silence_task: asyncio.Task | None = None
         self._limit_task: asyncio.Task | None = None
+        self._generation = 0  # zählt Anrufe auf dieser Leitung
+        self._speech_ended: float | None = None
 
     # ------------------------------------------------ Anrufbeginn und -ende
 
     async def call_started(self, caller: str | None) -> None:
+        generation = self._generation
         async with self._lock:
-            self._session, reply = await self.engine.start(caller)
+            session, reply = await self.engine.start(caller)
+            if generation != self._generation:
+                return  # schon wieder aufgelegt
+            self._session = session
             # Den KI-Hinweis darf der Anrufer nicht wegunterbrechen.
             self._protected = True
             await self._speak(reply)
-        self._limit_task = self.create_task(self._limit())
+            self._limit_task = self.create_task(self._limit())
 
     async def call_ended(self) -> None:
+        self._generation += 1
         self._stop_timers()
-        session, self._session = self._session, None
-        self._bot_speaking = False
-        if session is None:
-            return
-        try:
-            record = await self.engine.finish(session)
-        except Exception as exc:  # Speicherfehler dürfen die Leitung nicht blockieren.
-            log.error("call_record_failed", extra={"error": type(exc).__name__})
-            return
+        # Auf den laufenden Dialogschritt warten, damit Ergebnis und Statistik stimmen.
+        async with self._lock:
+            session, self._session = self._session, None
+            self._reply = None
+            self._bot_speaking = False
+            self._speech_ended = None
+            if session is None:
+                return
+            try:
+                record = await self.engine.finish(session)
+            except Exception as exc:  # Speicherfehler dürfen die Leitung nicht blockieren.
+                log.error("call_record_failed", extra={"error": type(exc).__name__})
+                return
         if record:
             log.info(
                 "call_finished",
@@ -113,10 +128,19 @@ class DialogProcessor(FrameProcessor):
             if self._bot_speaking and not self._protected:
                 await self.broadcast_interruption()
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
-            self._restart_silence()
+            self._speech_ended = time.monotonic()
+            self._restart_silence(TRANSCRIBE_GRACE_SECONDS)
         elif isinstance(frame, BotStartedSpeakingFrame):
             self._bot_speaking = True
             self._cancel_silence()
+            if self._speech_ended is not None:
+                # Nur die Zeit, nie der Inhalt.
+                latency = int((time.monotonic() - self._speech_ended) * 1000)
+                self._speech_ended = None
+                log.info(
+                    "answer_latency",
+                    extra={"tenant": self.engine.tenant.id, "latency_ms": latency},
+                )
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._bot_speaking = False
             self._protected = False
@@ -136,14 +160,24 @@ class DialogProcessor(FrameProcessor):
                 log.error("dialog_failed", extra={"error": type(exc).__name__})
                 self._session.done = True
                 self._session.outcome = "error"
+                saved = await self.engine.rescue(self._session)
                 reply = Reply(
-                    ["Es gibt gerade eine technische Störung. Bitte rufen Sie noch einmal an."],
+                    [
+                        "Es gibt gerade eine technische Störung. "
+                        + (
+                            "Der Betrieb ruft Sie zurück."
+                            if saved
+                            else "Bitte rufen Sie noch einmal an."
+                        )
+                    ],
                     done=True,
                 )
             await self._speak(reply)
 
     async def _speak(self, reply: Reply) -> None:
         self._reply = reply
+        if reply.done:  # Nummer und Abholzeit dürfen nicht von Lärm abgeschnitten werden
+            self._protected = True
         if reply.says:
             await self.push_frame(TTSSpeakFrame(reply.text))
 
@@ -165,10 +199,10 @@ class DialogProcessor(FrameProcessor):
 
     # ------------------------------------------------ Zeitwächter
 
-    def _restart_silence(self) -> None:
+    def _restart_silence(self, extra: float = 0.0) -> None:
         self._cancel_silence()
         if self._session and not self._session.done:
-            self._silence_task = self.create_task(self._silence())
+            self._silence_task = self.create_task(self._silence(self._silence_seconds + extra))
 
     def _cancel_silence(self) -> None:
         task, self._silence_task = self._silence_task, None
@@ -181,12 +215,19 @@ class DialogProcessor(FrameProcessor):
         if task and task is not asyncio.current_task():
             task.cancel()
 
-    async def _silence(self) -> None:
-        await asyncio.sleep(self._silence_seconds)
+    async def _silence(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
         self._silence_task = None
         await self._turn("")
 
     async def _limit(self) -> None:
         await asyncio.sleep(self._max_call_seconds)
         log.warning("call_too_long", extra={"tenant": self.engine.tenant.id})
-        await self._hangup()
+        async with self._lock:
+            if self._session is None or self._session.done:
+                await self._hangup()
+                return
+            self._cancel_silence()
+            self._session.done = True
+            await self.engine.rescue(self._session)
+            await self._speak(Reply([TIME_UP_TEXT], done=True))

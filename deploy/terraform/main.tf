@@ -54,7 +54,7 @@ resource "hcloud_firewall" "app" {
   rule {
     direction  = "in"
     protocol   = "udp"
-    port       = "10000-49152"
+    port       = "10000-20000"
     source_ips = var.rtp_source_ips
   }
 }
@@ -77,7 +77,7 @@ resource "hcloud_placement_group" "spread" {
 }
 
 resource "hcloud_server" "app" {
-  count              = 2
+  count              = var.app_count
   name               = "cofon-app-${count.index + 1}"
   server_type        = var.app_server_type
   image              = "ubuntu-24.04"
@@ -100,6 +100,7 @@ resource "hcloud_server" "app" {
 }
 
 resource "hcloud_server" "db" {
+  count        = var.separate_db ? 1 : 0
   name         = "cofon-db"
   server_type  = var.db_server_type
   image        = "ubuntu-24.04"
@@ -123,6 +124,7 @@ resource "hcloud_server" "db" {
 }
 
 resource "hcloud_volume" "db" {
+  count    = var.separate_db ? 1 : 0
   name     = "cofon-db-data"
   size     = var.db_volume_gb
   location = var.location
@@ -133,8 +135,9 @@ resource "hcloud_volume" "db" {
 }
 
 resource "hcloud_volume_attachment" "db" {
-  volume_id = hcloud_volume.db.id
-  server_id = hcloud_server.db.id
+  count     = var.separate_db ? 1 : 0
+  volume_id = hcloud_volume.db[0].id
+  server_id = hcloud_server.db[0].id
 }
 
 # Diese Adresse bekommt die Domain; beim Ausfall wird sie auf den Standby umgehängt.

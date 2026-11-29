@@ -113,7 +113,7 @@ async def test_silence_prompts_again(bundle, store):
 def test_services_can_be_built(bundle, monkeypatch):
     from cofon.voice import bot
 
-    monkeypatch.setenv("COFON_STT_BASE_URL", "http://stt.invalid/v1")
+    monkeypatch.setenv("COFON_STT_BASE_URL", "http://127.0.0.1:8000/v1")
     monkeypatch.setenv("COFON_STT_MODEL", "test-model")
     assert bot.build_stt(bundle)
     assert "Döner" in bot.stt_prompt(bundle)
@@ -137,3 +137,52 @@ def test_sip_settings_hook_still_exists(monkeypatch):
         extra_params=("mediaenc=srtp-mand",),
     )
     assert "sip_verify_server yes" in sip._settings._jitter_buffer_config()
+
+
+async def test_technical_error_creates_callback(bundle, store, monkeypatch):
+    engine = DialogEngine(bundle, store, clock=lambda: NOON)
+
+    async def hangup():
+        pass
+
+    dialog = DialogProcessor(engine, hangup=hangup)
+    spoken = []
+
+    async def speak(reply):
+        spoken.append(reply)
+
+    monkeypatch.setattr(dialog, "_speak", speak)
+    monkeypatch.setattr(dialog, "create_task", lambda coro: coro.close())
+    await dialog.call_started("+491710000600")
+
+    async def broken(*_args):
+        raise OSError("db")
+
+    monkeypatch.setattr(engine, "handle", broken)
+    await dialog._turn("eine Currywurst")
+    assert "ruft Sie zurück" in spoken[-1].text and spoken[-1].done
+    assert store.tickets[0].phone == "+491710000600"
+
+
+async def test_hangup_during_greeting_leaves_no_session(bundle, store, monkeypatch):
+    engine = DialogEngine(bundle, store, clock=lambda: NOON)
+
+    async def hangup():
+        pass
+
+    dialog = DialogProcessor(engine, hangup=hangup)
+    original = engine.start
+    release = asyncio.Event()
+
+    async def slow_start(caller):
+        await release.wait()
+        return await original(caller)
+
+    monkeypatch.setattr(engine, "start", slow_start)
+    starting = asyncio.create_task(dialog.call_started(None))
+    await asyncio.sleep(0)
+    ending = asyncio.create_task(dialog.call_ended())
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(starting, ending)
+    assert dialog._session is None

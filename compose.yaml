@@ -19,11 +19,21 @@ x-app: &app
     driver: json-file
     options: {max-size: "10m", max-file: "5"}
 
-# Laufende Dienste bekommen die Eigentümer-Zugänge der Datenbank nicht.
-x-runtime-env: &runtime-env
+# Jeder Dienst sieht nur die Zugänge, die er braucht; der Rest wird geleert.
+x-no-owner: &no-owner
   COFON_ADMIN_DATABASE_URL: ""
   COFON_DB_OWNER_PASSWORD: ""
   COFON_DB_APP_PASSWORD: ""
+x-no-sip: &no-sip
+  DEMO_IMBISS_SIP_USER: ""
+  DEMO_IMBISS_SIP_PASSWORD: ""
+x-no-send: &no-send
+  COFON_SMS_API_KEY: ""
+  COFON_SMTP_PASSWORD: ""
+x-no-llm: &no-llm
+  COFON_LLM_API_KEY: ""
+x-no-web: &no-web
+  COFON_SESSION_SECRET: ""
 
 services:
   migrate:
@@ -34,7 +44,8 @@ services:
   api:
     <<: *app
     command: ["serve", "api"]
-    environment: *runtime-env
+    environment:
+      <<: [*no-owner, *no-sip, *no-send, *no-llm]
     depends_on:
       migrate: {condition: service_completed_successfully}
     healthcheck:
@@ -44,7 +55,8 @@ services:
   worker:
     <<: *app
     command: ["serve", "worker"]
-    environment: *runtime-env
+    environment:
+      <<: [*no-owner, *no-sip, *no-llm, *no-web]
     depends_on:
       migrate: {condition: service_completed_successfully}
     healthcheck:
@@ -56,7 +68,8 @@ services:
     <<: *app
     profiles: [active]
     command: ["serve", "voice"]
-    environment: *runtime-env
+    environment:
+      <<: [*no-owner, *no-send, *no-web]
     depends_on:
       migrate: {condition: service_completed_successfully}
       stt: {condition: service_started}
@@ -67,6 +80,9 @@ services:
     profiles: [active]
     restart: unless-stopped
     ports: ["127.0.0.1:8000:8000"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
     environment:
       PRELOAD_MODELS: '["${COFON_STT_MODEL:-Systran/faster-whisper-small}"]'
       STT_MODEL_TTL: "-1"
@@ -82,6 +98,9 @@ services:
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
 
 volumes:
   stt-models:

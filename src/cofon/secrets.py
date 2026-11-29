@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from urllib.parse import urlparse
 
 
 class MissingSecret(Exception):
@@ -25,3 +26,10 @@ def required(name: str) -> str:
     if not value:
         raise MissingSecret(f"Umgebungsvariable {name} fehlt (siehe .env.example)")
     return value
+
+
+def require_secure_url(url: str, name: str) -> str:
+    parts = urlparse(url)
+    if parts.scheme == "https" or parts.hostname in ("127.0.0.1", "localhost", "::1"):
+        return url
+    raise MissingSecret(f"{name} muss https verwenden")

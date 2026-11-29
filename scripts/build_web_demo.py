@@ -33,7 +33,8 @@ CONFIG = ["tenants/demo-imbiss/tenant.yaml", "tenants/demo-imbiss/menu.yaml"]
 
 
 def build() -> dict[str, str]:
-    paths = SOURCES + CONFIG + sorted(f"flows/{p.name}" for p in (ROOT / "flows").glob("*.yaml"))
+    flows = sorted((ROOT / "packages" / "gastro" / "flows").glob("*.yaml"))
+    paths = SOURCES + CONFIG + [f"packages/gastro/flows/{p.name}" for p in flows]
     files = {path: (ROOT / path).read_text(encoding="utf-8") for path in paths}
     files["demo.py"] = (ROOT / "web" / "demo" / "demo.py").read_text(encoding="utf-8")
     return files

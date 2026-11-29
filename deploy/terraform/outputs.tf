@@ -8,9 +8,9 @@ output "app_ips" {
 }
 
 output "db_ip" {
-  value = hcloud_server.db.ipv4_address
+  value = one(hcloud_server.db[*].ipv4_address)
 }
 
 output "db_volume_device" {
-  value = hcloud_volume.db.linux_device
+  value = one(hcloud_volume.db[*].linux_device)
 }

@@ -1,0 +1,16 @@
+id: status
+title: Stand einer Bestellung
+start: status
+states:
+  status:
+    block: order_status
+    found: "Ihre Bestellung {order_number} ist für {pickup_time} eingeplant."
+    not_found: "Unter Ihrer Anrufnummer finde ich keine offene Bestellung."
+    next: back
+    fallback: callback
+  back:
+    block: goto
+    next: "flow:router"
+  callback:
+    block: goto
+    next: "flow:handover"

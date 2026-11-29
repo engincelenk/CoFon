@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TextIO
 
-from cofon.config import ConfigError, load_flows, load_tenant, tenant_ids
+from cofon.config import ConfigError, flows_dir, load_flows, load_tenant, tenant_ids
 from cofon.engine import DialogEngine
 from cofon.engine.blocks import BLOCKS
 from cofon.secrets import optional, required
@@ -21,24 +21,19 @@ def project_root(value: str | None = None) -> Path:
     return Path(value or os.environ.get("COFON_ROOT") or ".").resolve()
 
 
-def validate(root: Path) -> list[str]:
-    """Gibt alle gefundenen Fehler zurück."""
+def _check_flows(package: str, flows: dict) -> list[str]:
     errors: list[str] = []
-    try:
-        flows = load_flows(root / "flows")
-    except ConfigError as exc:
-        return [str(exc)]
     for flow in flows.values():
         if flow.start not in flow.states:
-            errors.append(f"{flow.id}: Startzustand '{flow.start}' fehlt")
+            errors.append(f"{package}/{flow.id}: Startzustand '{flow.start}' fehlt")
         for name, state in flow.states.items():
-            where = f"{flow.id}.{name}"
+            where = f"{package}/{flow.id}.{name}"
             if state.block not in BLOCKS:
                 errors.append(f"{where}: unbekannter Block '{state.block}'")
             targets = [state.next, state.get("back")]
             if state.block == "confirm":
                 targets.append(state.get("on_no"))
-            if state.block == "find_booking":
+            if state.block in ("find_booking", "order_status"):
                 targets.append(state.get("fallback"))
             for target in targets:
                 if not target or target == "end":
@@ -51,6 +46,20 @@ def validate(root: Path) -> list[str]:
             for target in (state.get("routes") or {}).values():
                 if target not in flows:
                     errors.append(f"{where}: Flow '{target}' fehlt")
+    return errors
+
+
+def validate(root: Path) -> list[str]:
+    """Gibt alle gefundenen Fehler zurück."""
+    errors: list[str] = []
+    packages = sorted(p.parent.name for p in (root / "packages").glob("*/flows"))
+    for package in packages:
+        try:
+            errors += _check_flows(package, load_flows(flows_dir(root, package)))
+        except ConfigError as exc:
+            errors.append(str(exc))
+    if not packages:
+        errors.append(f"keine Branchenpakete unter {root / 'packages'}")
     ids = tenant_ids(root)
     if not ids:
         errors.append(f"keine Mandanten unter {root / 'tenants'}")
@@ -122,7 +131,9 @@ def purge(root: Path) -> None:
     for tenant_id in tenant_ids(root):
         tenant = load_tenant(root, tenant_id).tenant
         store = database.tenant(tenant_id, tenant.timezone)
-        removed = store.purge(tenant.retention_days, datetime.now(tenant.tz))
+        removed = store.purge(
+            tenant.retention_days, datetime.now(tenant.tz), tenant.ticket_retention_days
+        )
         print(f"{tenant_id}: {removed} Datensätze gelöscht")
     database.close()
 
@@ -160,15 +171,23 @@ def break_glass(root: Path, tenant_id: str, reason: str) -> None:
     store = database.tenant(tenant_id, tenant.timezone)
     user = os.environ.get("USER") or os.environ.get("USERNAME") or "unbekannt"
     store.audit(f"cli:{user}", "break_glass", reason.strip()[:200])
-    for order in store.recent_orders(datetime.now(tenant.tz) - timedelta(days=1)):
+    since = datetime.now(tenant.tz) - timedelta(days=1)
+    for order in store.recent_orders(since):
         print(
-            f"#{order.number} {order.pickup_at:%d.%m. %H:%M} {order.status} "
+            f"Bestellung #{order.number} {order.pickup_at:%d.%m. %H:%M} {order.status} "
             f"{order.name} {order.phone} {order.note}"
         )
+    for res in store.recent_reservations(since):
+        print(
+            f"Reservierung {res.at:%d.%m. %H:%M} {res.status} {res.party} Pers. "
+            f"{res.name} {res.phone} {res.note}"
+        )
+    for ticket in store.recent_tickets(since):
+        print(f"Anliegen {ticket.kind}: {ticket.name} {ticket.phone} {ticket.text}")
     database.close()
 
 
-def admin_add(username: str) -> None:
+def admin_add(username: str, role: str = "owner") -> None:
     """Admin-Benutzer anlegen oder Passwort und TOTP neu setzen."""
     import getpass
 
@@ -186,7 +205,7 @@ def admin_add(username: str) -> None:
     if password != getpass.getpass("Wiederholen: "):
         raise SystemExit("Passwörter stimmen nicht überein.")
     secret = pyotp.random_base32()
-    save_admin_user(owner, master, username, hasher.hash(password), secret)
+    save_admin_user(owner, master, username, hasher.hash(password), secret, role)
     uri = pyotp.TOTP(secret).provisioning_uri(name=username, issuer_name="CoFon")
     print("In der Authenticator-App als Schlüssel eingeben (wird nur jetzt angezeigt):")
     print(f"  {secret}")
@@ -197,8 +216,8 @@ def serve(root: Path, part: str) -> None:
     """Dienste für den Betrieb: api, worker, voice."""
     from cofon import logs
     from cofon.api.context import AppContext, load_bundles
-    from cofon.outputs.channels import mail_from_env, sms_from_env
-    from cofon.outputs.events import Notifier, TenantEvents
+    from cofon.outputs.channels import WebhookSender, mail_from_env, sms_from_env
+    from cofon.outputs.events import Notifier, TenantOutputs
 
     logs.setup()
     errors = validate(root)
@@ -223,6 +242,7 @@ def serve(root: Path, part: str) -> None:
             sessions=Sessions(required("COFON_SESSION_SECRET")),
             throttle=Throttle(),
             audit=database.audit_system,
+            beats=database.beats,
         )
         app = create_app(AppContext(bundles, store, database.ping), admin)
 
@@ -231,19 +251,28 @@ def serve(root: Path, part: str) -> None:
         uvicorn.run(app, host=host, port=8080, log_config=None, proxy_headers=True)
         return
 
-    notifier = Notifier(sms_from_env(), mail_from_env())
     if part == "worker":
         from cofon.worker import Worker
 
-        asyncio.run(Worker(bundles, store, notifier).run())
+        def webhook_secret(tenant_id: str) -> str:
+            name = bundles[tenant_id].tenant.notifications.webhook_secret_env
+            return os.environ.get(name, "") if name else ""
+
+        notifier = Notifier(sms_from_env(), mail_from_env(), WebhookSender(webhook_secret))
+        worker = Worker(bundles, store, notifier, beats=database.beats, beat=database.beat)
+        asyncio.run(worker.run())
         return
 
     from cofon.voice import bot
 
-    def events(bundle):
-        return TenantEvents(bundle.tenant, store(bundle.tenant.id), notifier)
-
-    asyncio.run(bot.serve(list(bundles.values()), lambda bundle: store(bundle.tenant.id), events))
+    asyncio.run(
+        bot.serve(
+            list(bundles.values()),
+            lambda bundle: store(bundle.tenant.id),
+            lambda bundle: TenantOutputs(bundle.tenant),
+            database.beat,
+        )
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -268,6 +297,7 @@ def build_parser() -> argparse.ArgumentParser:
     glass.add_argument("--reason", required=True)
     admin = commands.add_parser("admin", help="Admin-Benutzer anlegen")
     admin.add_argument("username")
+    admin.add_argument("--role", choices=["owner", "support"], default="owner")
     run = commands.add_parser("serve", help="Dienst starten")
     run.add_argument("part", choices=["api", "worker", "voice"])
     return parser
@@ -308,7 +338,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "break-glass":
         break_glass(root, args.tenant, args.reason)
     elif args.command == "admin":
-        admin_add(args.username)
+        admin_add(args.username, args.role)
     elif args.command == "serve":
         serve(root, args.part)
     return 0

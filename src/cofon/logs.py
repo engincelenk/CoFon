@@ -18,6 +18,7 @@ ALLOWED_FIELDS = (
     "count",
     "path",
     "channel",
+    "latency_ms",
 )
 
 

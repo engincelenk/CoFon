@@ -16,6 +16,7 @@ class ItemMention:
     variant_id: str | None = None
     extras: list[str] = field(default_factory=list)  # Extra-ids
     removed: list[str] = field(default_factory=list)  # Namen
+    refers: bool = False  # "den Dürüm ...": meint etwas schon Bestelltes
 
 
 @dataclass
@@ -32,6 +33,12 @@ class Parse:
     day: date | None = None
     number: int | None = None
     party: int | None = None
+    asked: list[ItemMention] = field(default_factory=list)  # Frage zu Gerichten
+    allergen_question: bool = False
+    replace_item: str | None = None  # "X statt Y": Y
+    set_qty: int | None = None  # "nur einen"
+    too_many: bool = False
+    changes_detail: bool = False  # "ohne ... / mit ..." ohne Gericht
     phone: str | None = None
     name: str | None = None
     allergy: bool = False

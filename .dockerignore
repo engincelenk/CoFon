@@ -2,7 +2,7 @@
 !pyproject.toml
 !README.md
 !src/
-!flows/
+!packages/
 !tenants/
 **/__pycache__
 **/.env

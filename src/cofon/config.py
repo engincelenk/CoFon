@@ -45,8 +45,8 @@ def _parse_span(span: str) -> tuple[time, time]:
         a, b = time.fromisoformat(start.strip()), time.fromisoformat(end.strip())
     except ValueError as exc:
         raise ValueError(f"Öffnungszeit '{span}' nicht im Format HH:MM-HH:MM") from exc
-    if a >= b:
-        raise ValueError(f"Öffnungszeit '{span}': Ende muss nach Beginn liegen")
+    if a == b:
+        raise ValueError(f"Öffnungszeit '{span}': Beginn und Ende sind gleich")
     return a, b
 
 
@@ -135,6 +135,9 @@ class Notifications(Strict):
     # Namen von Umgebungsvariablen, damit private Nummern nicht im Repo stehen.
     owner_sms_env: str | None = None
     owner_email_env: str | None = None
+    # Meldungen ohne Inhalte an ein eigenes System (nur https).
+    webhook_url_env: str | None = None
+    webhook_secret_env: str | None = None
     guest_sms_confirmation: bool = True
 
 
@@ -173,6 +176,9 @@ class Tenant(Strict):
     address: str = ""
     timezone: str = "Europe/Berlin"
     phone_number: str = ""
+    package: str = "gastro"
+    # Sprechtexte je Kunde überschreiben: "flow.zustand.schluessel": "Text"
+    texts: dict[str, str] = {}
     flows: list[str]
     opening_hours: dict[str, list[str]]
     special_days: dict[date, list[str]] = {}
@@ -184,8 +190,10 @@ class Tenant(Strict):
     telephony: Telephony | None = None
     rates: Rates = Rates()
     retention_days: int = Field(default=30, ge=1, le=365)
+    # Anliegen enthalten gesprochene Sätze und werden früher gelöscht.
+    ticket_retention_days: int = Field(default=7, ge=1, le=365)
 
-    _id = field_validator("id")(_check_id)
+    _id = field_validator("id", "package")(_check_id)
 
     @field_validator("timezone")
     @classmethod
@@ -209,14 +217,20 @@ class Tenant(Strict):
 
     def spans_on(self, day: date) -> list[tuple[datetime, datetime]]:
         raw = self.special_days.get(day, self.opening_hours.get(WEEKDAYS[day.weekday()], []))
+        # Ende vor Beginn bedeutet: bis nach Mitternacht.
         return [
-            (datetime.combine(day, a, self.tz), datetime.combine(day, b, self.tz))
+            (
+                datetime.combine(day, a, self.tz),
+                datetime.combine(day + timedelta(days=b < a), b, self.tz),
+            )
             for a, b in sorted(_parse_span(s) for s in raw)
         ]
 
     def is_open(self, when: datetime) -> bool:
         local = when.astimezone(self.tz)
-        return any(a <= local < b for a, b in self.spans_on(local.date()))
+        today = local.date()
+        spans = self.spans_on(today - timedelta(days=1)) + self.spans_on(today)
+        return any(a <= local < b for a, b in spans)
 
     def next_opening(self, when: datetime) -> datetime | None:
         local = when.astimezone(self.tz)
@@ -282,6 +296,28 @@ def load_flows(flows_dir: Path) -> dict[str, Flow]:
     return flows
 
 
+def flows_dir(root: Path, package: str) -> Path:
+    return root / "packages" / package / "flows"
+
+
+def apply_texts(flows: dict[str, Flow], texts: dict[str, str], tenant_id: str) -> dict[str, Flow]:
+    """Nur vorhandene Sprechtexte dürfen ersetzt werden, keine Abläufe."""
+    protected = {"block", "next", "back", "on_no", "fallback", "routes", "kind", "group_flow"}
+    for address, text in texts.items():
+        parts = address.split(".")
+        state = None
+        if len(parts) == 3 and parts[0] in flows:
+            state = flows[parts[0]].states.get(parts[1])
+        key = parts[-1]
+        if state is None or key in protected or not (key == "prompt" or state.get(key) is not None):
+            raise ConfigError(f"{tenant_id}: Text '{address}' gibt es nicht")
+        if key == "prompt":
+            state.prompt = text
+        else:
+            state.model_extra[key] = text
+    return flows
+
+
 def load_tenant(root: Path, tenant_id: str) -> TenantBundle:
     _check_id(tenant_id)
     folder = root / "tenants" / tenant_id
@@ -290,7 +326,7 @@ def load_tenant(root: Path, tenant_id: str) -> TenantBundle:
         raise ConfigError(f"{folder}: id '{tenant.id}' passt nicht zum Ordner")
     menu_path = folder / "menu.yaml"
     menu = _model(Menu, menu_path) if menu_path.exists() else Menu(items=[])
-    flows = load_flows(root / "flows")
+    flows = apply_texts(load_flows(flows_dir(root, tenant.package)), tenant.texts, tenant_id)
     missing = [f for f in ["router", *tenant.flows] if f not in flows]
     if missing:
         raise ConfigError(f"{tenant_id}: Flows fehlen: {missing}")

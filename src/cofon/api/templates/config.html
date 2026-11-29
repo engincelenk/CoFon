@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ tenant.name }}</h1>
+<p><a href="/admin/tenant/{{ tenant.id }}">Zurück</a></p>
+<p><small>Nur Ansicht. Änderungen über die Dateien im Repo.</small></p>
+{% for label, value in rows %}
+<div class="card"><small>{{ label }}</small><br>{{ value }}</div>
+{% endfor %}
+{% endblock %}
